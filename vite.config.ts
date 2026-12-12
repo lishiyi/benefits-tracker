@@ -5,7 +5,16 @@ import { join, relative } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
+import { VitePWA } from 'vite-plugin-pwa';
 import { defineConfig } from 'vitest/config';
+
+function resolveBasePath(rawBase?: string): string {
+  const trimmed = rawBase?.trim();
+  if (!trimmed) {
+    return './';
+  }
+  return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
+}
 
 function getShortGitSha(): string {
   try {
@@ -73,11 +82,51 @@ function emitVersionManifestPlugin(): Plugin {
   };
 }
 
+const base = resolveBasePath(process.env.VITE_BASE_PATH);
+
 export default defineConfig({
-  // Relative base ensures assets work both on GitHub Pages subpaths (/benefits-tracker/)
-  // and local preview servers without environment-specific configuration.
-  base: './',
-  plugins: [react(), tailwindcss(), emitVersionManifestPlugin()],
+  // Supports VITE_BASE_PATH (e.g. /benefits-tracker/) while defaulting to './'
+  // so static assets load cleanly on GitHub Pages subpaths and local previews.
+  base,
+  plugins: [
+    react(),
+    tailwindcss(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      strategies: 'injectManifest',
+      srcDir: 'public',
+      filename: 'sw.js',
+      injectRegister: null,
+      injectManifest: {
+        injectionPoint: undefined,
+      },
+      manifest: {
+        name: 'CardPerk',
+        short_name: 'CardPerk',
+        description: '信用卡周期福利与卡券有效期雷达',
+        theme_color: '#0f172a',
+        background_color: '#f8fafc',
+        display: 'standalone',
+        start_url: './',
+        scope: './',
+        icons: [
+          {
+            src: './assets/pwa-icon.svg',
+            sizes: 'any',
+            type: 'image/svg+xml',
+            purpose: 'any',
+          },
+          {
+            src: './assets/pwa-maskable-icon.svg',
+            sizes: 'any',
+            type: 'image/svg+xml',
+            purpose: 'maskable',
+          },
+        ],
+      },
+    }),
+    emitVersionManifestPlugin(),
+  ],
   build: {
     rollupOptions: {
       output: {

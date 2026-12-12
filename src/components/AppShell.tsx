@@ -102,7 +102,9 @@ export function AppShell({
       </header>
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-4xl px-4 pb-24 pt-5 sm:px-6 md:pb-12 md:pt-6">{children}</main>
+      <main className="mx-auto max-w-4xl px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 md:pb-12 md:pt-6">
+        {children}
+      </main>
 
       {/* Mobile Fixed Bottom Navigation Bar */}
       <nav

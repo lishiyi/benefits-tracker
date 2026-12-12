@@ -60,7 +60,7 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 - **`src/components/`**: Mobile-first presentation layer (`AppShell`, `DashboardView`, `KpiBar`, `RadarFilterBar`, `RadarItemCard`, `PartialRedeemModal`, `CardsView`, `CardItemPanel`, `AddCardWizardModal`, `CardEditorModal`, `BenefitEditorModal`, `VouchersView`, `VoucherCard`, `VoucherEditorModal`, `SettingsView`, `BackupImportModal`, `SyncConflictModal`, `ConfirmDialog`).
 - **`src/utils/formatters.ts`**: Pure display formatters for currency, frequencies, voucher types, countdown labels, short dates, and timestamps.
 - **`src/pwa/registerSw.ts` & `public/sw.js`**: 3-tier Service Worker caching (`shell`, `chunks`, `media`) with `version.json` delta pre-warming (`SYNC_DELTA`).
-- **`vite.config.ts`**: Vite + Tailwind CSS v4 + Vitest configuration, vendor chunk splitting (`vendor-react`, `vendor-icons`), relative base (`./`) for GitHub Pages portability, and build-time `version.json` emitter.
+- **`vite.config.ts`**: Vite + Tailwind CSS v4 + `vite-plugin-pwa` (`registerType: 'autoUpdate'`, `injectManifest` preserving `public/sw.js`, Web App Manifest with SVG icons) + Vitest configuration, vendor chunk splitting (`vendor-react`, `vendor-icons`), dynamic `VITE_BASE_PATH` (default `./`) for GitHub Pages portability, and build-time `version.json` emitter.
 
 ## 3. Data Schema (`schemaVersion: 1`)
 
@@ -174,7 +174,7 @@ Indexed in `AppData.benefitRecords` using `makeBenefitRecordKey(benefitId, cycle
 
 ## 6. Deployment & Caching Architecture
 
-- **GitHub Pages**: Deployed via `.github/workflows/deploy.yml` after running `npm run typecheck && npm run test && npm run build`.
-- **Incremental Updates**:
-  - `vite.config.ts` splits `vendor-react` and `vendor-icons` chunks and emits `dist/version.json` with `buildId`, `builtAt`, and per-file SHA-256 `assetHashes`.
+- **GitHub Pages CI/CD**: `.github/workflows/deploy.yml` runs `npm run typecheck && npm run test && npm run build` on both `pull_request` and `push` to `main`, and uploads/deploys `./dist` via `actions/upload-pages-artifact` and `actions/deploy-pages` only on `main`.
+- **PWA & Incremental Updates**:
+  - `vite.config.ts` supports dynamic `VITE_BASE_PATH` (default `./`), integrates `vite-plugin-pwa` (`display: 'standalone'`, SVG icons in `public/assets/`), splits `vendor-react` and `vendor-icons` chunks, and emits `dist/version.json` with `buildId`, `builtAt`, and per-file SHA-256 `assetHashes`.
   - `public/sw.js` separates `cardperk-shell-v1` (Network-First), `cardperk-chunks-v1` (Cache-First forever), and `cardperk-media-v1` (Cache-First with `SYNC_DELTA` hash diffing), and never caches `version.json`.
