@@ -176,5 +176,5 @@ Indexed in `AppData.benefitRecords` using `makeBenefitRecordKey(benefitId, cycle
 
 - **GitHub Pages CI/CD**: `.github/workflows/deploy.yml` runs `npm run typecheck && npm run test && npm run build` on both `pull_request` and `push` to `main`, and uploads/deploys `./dist` via `actions/upload-pages-artifact` and `actions/deploy-pages` only on `main`.
 - **PWA & Incremental Updates**:
-  - `vite.config.ts` supports dynamic `VITE_BASE_PATH` (default `./`), integrates `vite-plugin-pwa` (`display: 'standalone'`, SVG icons in `public/assets/`), splits `vendor-react` and `vendor-icons` chunks, and emits `dist/version.json` with `buildId`, `builtAt`, and per-file SHA-256 `assetHashes`.
+  - `vite.config.ts` supports dynamic `VITE_BASE_PATH` (default `./`), integrates `vite-plugin-pwa` (`display: 'standalone'`, 180×180 `apple-touch-icon.png` for iOS Home Screen, 192×192 `pwa-192x192.png`, and SVG icons in `public/assets/`), splits `vendor-react` and `vendor-icons` chunks, and emits `dist/version.json` with `buildId`, `builtAt`, and per-file SHA-256 `assetHashes`.
   - `public/sw.js` separates `cardperk-shell-v1` (Network-First), `cardperk-chunks-v1` (Cache-First forever), and `cardperk-media-v1` (Cache-First with `SYNC_DELTA` hash diffing), and never caches `version.json`.
