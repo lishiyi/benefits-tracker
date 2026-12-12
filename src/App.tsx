@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { AppShell, type NavTab } from './components/AppShell';
 import { CardsView } from './components/CardsView';
 import { DashboardView } from './components/DashboardView';
-import { PlaceholderTabView } from './components/PlaceholderTabView';
+import { SettingsView } from './components/SettingsView';
+import { VouchersView } from './components/VouchersView';
 import { buildDashboardSnapshot } from './engine/dashboardEngine';
 import { AppStoreProvider, useAppStore } from './store/useAppStore';
 
@@ -52,8 +53,10 @@ function CardPerkWorkspace() {
         <DashboardView />
       ) : activeTab === 'cards' ? (
         <CardsView />
+      ) : activeTab === 'vouchers' ? (
+        <VouchersView />
       ) : (
-        <PlaceholderTabView tab={activeTab} />
+        <SettingsView />
       )}
     </AppShell>
   );

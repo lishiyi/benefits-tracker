@@ -1,0 +1,556 @@
+import {
+  formatCalendarDate,
+  parseAnniversaryDate,
+  parseDateInput,
+  type DateInput,
+} from '../engine/cycleEngine';
+import {
+  SCHEMA_MIGRATIONS,
+  migrateRawAppData,
+  type MigrationRegistry,
+} from './localStore';
+import {
+  CURRENT_SCHEMA_VERSION,
+  makeBenefitRecordKey,
+  type AppData,
+  type Benefit,
+  type BenefitFrequency,
+  type BenefitRecord,
+  type Card,
+  type Voucher,
+  type VoucherStatus,
+  type VoucherType,
+} from '../types/models';
+
+export interface AppDataSummary {
+  schemaVersion: number;
+  lastModified: string;
+  cardCount: number;
+  activeCardCount: number;
+  archivedCardCount: number;
+  benefitCount: number;
+  benefitRecordCount: number;
+  voucherCount: number;
+  activeVoucherCount: number;
+}
+
+export type BackupValidationResult =
+  | {
+      ok: true;
+      data: AppData;
+      summary: AppDataSummary;
+      migrated: boolean;
+    }
+  | {
+      ok: false;
+      errors: string[];
+    };
+
+const VALID_FREQUENCIES: ReadonlySet<string> = new Set<BenefitFrequency>([
+  'monthly',
+  'quarterly',
+  'semi-annual',
+  'annual-calendar',
+  'annual-cardmember',
+]);
+
+const VALID_VOUCHER_TYPES: ReadonlySet<string> = new Set<VoucherType>([
+  'fnc',
+  'airline-credit',
+  'gift-card',
+  'coupon',
+  'other',
+]);
+
+const VALID_VOUCHER_STATUSES: ReadonlySet<string> = new Set<VoucherStatus>([
+  'active',
+  'used',
+  'expired',
+]);
+
+const MAX_REPORTED_ERRORS = 12;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isNonNegativeFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === 'string';
+}
+
+function isValidIsoTimestamp(value: unknown): value is string {
+  if (!isNonEmptyString(value)) {
+    return false;
+  }
+  return !Number.isNaN(Date.parse(value));
+}
+
+function pushError(errors: string[], message: string): void {
+  if (errors.length < MAX_REPORTED_ERRORS) {
+    errors.push(message);
+  }
+}
+
+/** Computes a concise entity count summary for UI confirmation and conflict dialogs. */
+export function summarizeAppData(data: AppData): AppDataSummary {
+  const activeCardCount = data.cards.filter((card) => !card.archived).length;
+  const archivedCardCount = data.cards.length - activeCardCount;
+  const activeVoucherCount = data.vouchers.filter((voucher) => voucher.status === 'active').length;
+
+  return {
+    schemaVersion: data.schemaVersion,
+    lastModified: data.lastModified,
+    cardCount: data.cards.length,
+    activeCardCount,
+    archivedCardCount,
+    benefitCount: data.benefits.length,
+    benefitRecordCount: Object.keys(data.benefitRecords).length,
+    voucherCount: data.vouchers.length,
+    activeVoucherCount,
+  };
+}
+
+/**
+ * Produces a canonical, credential-free JSON representation of `AppData`.
+ * Explicitly whitelists domain fields so sync tokens/config can never leak into exports or Gists.
+ */
+export function toCanonicalAppData(data: AppData): AppData {
+  const cards: Card[] = data.cards.map((card) => ({
+    id: card.id,
+    name: card.name,
+    issuer: card.issuer,
+    nickname: card.nickname,
+    annualFee: card.annualFee,
+    anniversaryDate: card.anniversaryDate,
+    color: card.color,
+    archived: card.archived,
+    createdAt: card.createdAt,
+  }));
+
+  const benefits: Benefit[] = data.benefits.map((benefit) => ({
+    id: benefit.id,
+    cardId: benefit.cardId,
+    title: benefit.title,
+    category: benefit.category,
+    amount: benefit.amount,
+    currency: benefit.currency,
+    frequency: benefit.frequency,
+    ...(benefit.notes !== undefined ? { notes: benefit.notes } : {}),
+  }));
+
+  const benefitRecords: Record<string, BenefitRecord> = {};
+  for (const key of Object.keys(data.benefitRecords).sort()) {
+    const record = data.benefitRecords[key];
+    if (!record) continue;
+    const normalizedKey = makeBenefitRecordKey(record.benefitId, record.cycleKey);
+    benefitRecords[normalizedKey] = {
+      benefitId: record.benefitId,
+      cycleKey: record.cycleKey,
+      usedAmount: record.usedAmount,
+      skipped: record.skipped,
+      updatedAt: record.updatedAt,
+      ...(record.note !== undefined ? { note: record.note } : {}),
+    };
+  }
+
+  const vouchers: Voucher[] = data.vouchers.map((voucher) => ({
+    id: voucher.id,
+    ...(voucher.cardId !== undefined ? { cardId: voucher.cardId } : {}),
+    title: voucher.title,
+    type: voucher.type,
+    value: voucher.value,
+    currency: voucher.currency,
+    expirationDate: voucher.expirationDate,
+    ...(voucher.code !== undefined ? { code: voucher.code } : {}),
+    ...(voucher.note !== undefined ? { note: voucher.note } : {}),
+    status: voucher.status,
+  }));
+
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    lastModified: data.lastModified,
+    cards,
+    benefits,
+    benefitRecords,
+    vouchers,
+  };
+}
+
+/** Serializes canonical `AppData` as formatted JSON for local backup download or Gist upload. */
+export function serializeAppDataForBackup(data: AppData): string {
+  return JSON.stringify(toCanonicalAppData(data), null, 2);
+}
+
+/** Builds a dated backup filename, e.g. `cardperk-backup-2026-12-12.json`. */
+export function buildBackupFilename(today: DateInput = new Date()): string {
+  const dateStr = formatCalendarDate(parseDateInput(today));
+  return `cardperk-backup-${dateStr}.json`;
+}
+
+/**
+ * Strictly validates an untrusted backup JSON string or parsed object against the `AppData` schema.
+ * Unlike `localStore.parseAppDataJson` (which silently drops malformed items to prevent boot crashes),
+ * this validator rejects ANY corrupted or structurally invalid record so bad imports never taint local data.
+ */
+export function validateAppDataBackup(
+  input: string | unknown,
+  options?: {
+    migrations?: MigrationRegistry;
+    targetVersion?: number;
+  },
+): BackupValidationResult {
+  let parsed: unknown = input;
+  if (typeof input === 'string') {
+    if (input.trim().length === 0) {
+      return { ok: false, errors: ['JSON 内容为空。'] };
+    }
+    try {
+      parsed = JSON.parse(input);
+    } catch (err) {
+      return {
+        ok: false,
+        errors: [`JSON 语法解析失败：${err instanceof Error ? err.message : String(err)}`],
+      };
+    }
+  }
+
+  if (!isPlainObject(parsed)) {
+    return { ok: false, errors: ['根节点必须是 JSON 对象。'] };
+  }
+
+  const targetVersion = options?.targetVersion ?? CURRENT_SCHEMA_VERSION;
+  const rawVersion = parsed.schemaVersion;
+  if (typeof rawVersion !== 'number' || !Number.isInteger(rawVersion) || rawVersion < 1) {
+    return { ok: false, errors: ['缺少有效的 schemaVersion 字段（必须为正整数）。'] };
+  }
+  if (rawVersion > targetVersion) {
+    return {
+      ok: false,
+      errors: [
+        `备份数据的 schemaVersion (${rawVersion}) 高于当前应用支持的版本 (${targetVersion})，请先升级应用。`,
+      ],
+    };
+  }
+
+  const migratedResult = migrateRawAppData(
+    parsed,
+    options?.migrations ?? SCHEMA_MIGRATIONS,
+    targetVersion,
+  );
+  if (!migratedResult) {
+    return {
+      ok: false,
+      errors: [`无法将 schemaVersion ${rawVersion} 迁移到当前版本 ${targetVersion}。`],
+    };
+  }
+
+  const payload = migratedResult.payload;
+  const errors: string[] = [];
+
+  if (!isValidIsoTimestamp(payload.lastModified)) {
+    pushError(errors, 'lastModified 必须是合法的 ISO 8601 时间字符串。');
+  }
+
+  if (!Array.isArray(payload.cards)) {
+    pushError(errors, 'cards 必须是数组。');
+  }
+  if (!Array.isArray(payload.benefits)) {
+    pushError(errors, 'benefits 必须是数组。');
+  }
+  if (!isPlainObject(payload.benefitRecords)) {
+    pushError(errors, 'benefitRecords 必须是键值对象。');
+  }
+  if (!Array.isArray(payload.vouchers)) {
+    pushError(errors, 'vouchers 必须是数组。');
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  const rawCards = payload.cards as unknown[];
+  const rawBenefits = payload.benefits as unknown[];
+  const rawRecords = payload.benefitRecords as Record<string, unknown>;
+  const rawVouchers = payload.vouchers as unknown[];
+
+  const cards: Card[] = [];
+  const cardIds = new Set<string>();
+
+  for (let i = 0; i < rawCards.length; i += 1) {
+    const item = rawCards[i];
+    if (!isPlainObject(item)) {
+      pushError(errors, `cards[${i}] 必须是对象。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.id)) {
+      pushError(errors, `cards[${i}].id 必须是非空字符串。`);
+      continue;
+    }
+    if (cardIds.has(item.id)) {
+      pushError(errors, `cards[${i}].id ("${item.id}") 存在重复。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.name)) {
+      pushError(errors, `cards[${i}].name 必须是非空字符串。`);
+      continue;
+    }
+    if (typeof item.issuer !== 'string') {
+      pushError(errors, `cards[${i}].issuer 必须是字符串。`);
+      continue;
+    }
+    if (typeof item.nickname !== 'string') {
+      pushError(errors, `cards[${i}].nickname 必须是字符串。`);
+      continue;
+    }
+    if (!isNonNegativeFiniteNumber(item.annualFee)) {
+      pushError(errors, `cards[${i}].annualFee 必须是大于等于 0 的数字。`);
+      continue;
+    }
+    if (typeof item.anniversaryDate !== 'string') {
+      pushError(errors, `cards[${i}].anniversaryDate 必须是 MM-DD 字符串。`);
+      continue;
+    }
+    try {
+      parseAnniversaryDate(item.anniversaryDate);
+    } catch {
+      pushError(errors, `cards[${i}].anniversaryDate ("${item.anniversaryDate}") 不是合法的 MM-DD 日期。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.color)) {
+      pushError(errors, `cards[${i}].color 必须是非空字符串。`);
+      continue;
+    }
+    if (typeof item.archived !== 'boolean') {
+      pushError(errors, `cards[${i}].archived 必须是布尔值。`);
+      continue;
+    }
+    if (!isValidIsoTimestamp(item.createdAt)) {
+      pushError(errors, `cards[${i}].createdAt 必须是合法的 ISO 时间字符串。`);
+      continue;
+    }
+
+    cardIds.add(item.id);
+    cards.push({
+      id: item.id,
+      name: item.name,
+      issuer: item.issuer,
+      nickname: item.nickname,
+      annualFee: item.annualFee,
+      anniversaryDate: item.anniversaryDate,
+      color: item.color,
+      archived: item.archived,
+      createdAt: item.createdAt,
+    });
+  }
+
+  const benefits: Benefit[] = [];
+  const benefitIds = new Set<string>();
+
+  for (let i = 0; i < rawBenefits.length; i += 1) {
+    const item = rawBenefits[i];
+    if (!isPlainObject(item)) {
+      pushError(errors, `benefits[${i}] 必须是对象。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.id)) {
+      pushError(errors, `benefits[${i}].id 必须是非空字符串。`);
+      continue;
+    }
+    if (benefitIds.has(item.id)) {
+      pushError(errors, `benefits[${i}].id ("${item.id}") 存在重复。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.cardId)) {
+      pushError(errors, `benefits[${i}].cardId 必须是非空字符串。`);
+      continue;
+    }
+    if (!cardIds.has(item.cardId)) {
+      pushError(errors, `benefits[${i}].cardId ("${item.cardId}") 未匹配到任何卡片。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.title)) {
+      pushError(errors, `benefits[${i}].title 必须是非空字符串。`);
+      continue;
+    }
+    if (typeof item.category !== 'string') {
+      pushError(errors, `benefits[${i}].category 必须是字符串。`);
+      continue;
+    }
+    if (!isNonNegativeFiniteNumber(item.amount)) {
+      pushError(errors, `benefits[${i}].amount 必须是大于等于 0 的数字。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.currency)) {
+      pushError(errors, `benefits[${i}].currency 必须是非空字符串。`);
+      continue;
+    }
+    if (typeof item.frequency !== 'string' || !VALID_FREQUENCIES.has(item.frequency)) {
+      pushError(errors, `benefits[${i}].frequency ("${String(item.frequency)}") 不是合法的周期类型。`);
+      continue;
+    }
+    if (!isOptionalString(item.notes)) {
+      pushError(errors, `benefits[${i}].notes 若存在必须是字符串。`);
+      continue;
+    }
+
+    benefitIds.add(item.id);
+    benefits.push({
+      id: item.id,
+      cardId: item.cardId,
+      title: item.title,
+      category: item.category,
+      amount: item.amount,
+      currency: item.currency,
+      frequency: item.frequency as BenefitFrequency,
+      ...(item.notes !== undefined ? { notes: item.notes } : {}),
+    });
+  }
+
+  const benefitRecords: Record<string, BenefitRecord> = {};
+  for (const [entryKey, item] of Object.entries(rawRecords)) {
+    if (!isPlainObject(item)) {
+      pushError(errors, `benefitRecords["${entryKey}"] 必须是对象。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.benefitId)) {
+      pushError(errors, `benefitRecords["${entryKey}"].benefitId 必须是非空字符串。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.cycleKey)) {
+      pushError(errors, `benefitRecords["${entryKey}"].cycleKey 必须是非空字符串。`);
+      continue;
+    }
+    if (!isNonNegativeFiniteNumber(item.usedAmount)) {
+      pushError(errors, `benefitRecords["${entryKey}"].usedAmount 必须是大于等于 0 的数字。`);
+      continue;
+    }
+    if (typeof item.skipped !== 'boolean') {
+      pushError(errors, `benefitRecords["${entryKey}"].skipped 必须是布尔值。`);
+      continue;
+    }
+    if (!isValidIsoTimestamp(item.updatedAt)) {
+      pushError(errors, `benefitRecords["${entryKey}"].updatedAt 必须是合法的 ISO 时间字符串。`);
+      continue;
+    }
+    if (!isOptionalString(item.note)) {
+      pushError(errors, `benefitRecords["${entryKey}"].note 若存在必须是字符串。`);
+      continue;
+    }
+
+    const normalizedKey = makeBenefitRecordKey(item.benefitId, item.cycleKey);
+    benefitRecords[normalizedKey] = {
+      benefitId: item.benefitId,
+      cycleKey: item.cycleKey,
+      usedAmount: item.usedAmount,
+      skipped: item.skipped,
+      updatedAt: item.updatedAt,
+      ...(item.note !== undefined ? { note: item.note } : {}),
+    };
+  }
+
+  const vouchers: Voucher[] = [];
+  const voucherIds = new Set<string>();
+
+  for (let i = 0; i < rawVouchers.length; i += 1) {
+    const item = rawVouchers[i];
+    if (!isPlainObject(item)) {
+      pushError(errors, `vouchers[${i}] 必须是对象。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.id)) {
+      pushError(errors, `vouchers[${i}].id 必须是非空字符串。`);
+      continue;
+    }
+    if (voucherIds.has(item.id)) {
+      pushError(errors, `vouchers[${i}].id ("${item.id}") 存在重复。`);
+      continue;
+    }
+    if (!isOptionalString(item.cardId)) {
+      pushError(errors, `vouchers[${i}].cardId 若存在必须是字符串。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.title)) {
+      pushError(errors, `vouchers[${i}].title 必须是非空字符串。`);
+      continue;
+    }
+    if (typeof item.type !== 'string' || !VALID_VOUCHER_TYPES.has(item.type)) {
+      pushError(errors, `vouchers[${i}].type ("${String(item.type)}") 不是合法的卡券类型。`);
+      continue;
+    }
+    if (!isNonNegativeFiniteNumber(item.value)) {
+      pushError(errors, `vouchers[${i}].value 必须是大于等于 0 的数字。`);
+      continue;
+    }
+    if (!isNonEmptyString(item.currency)) {
+      pushError(errors, `vouchers[${i}].currency 必须是非空字符串。`);
+      continue;
+    }
+    if (typeof item.expirationDate !== 'string') {
+      pushError(errors, `vouchers[${i}].expirationDate 必须是 YYYY-MM-DD 字符串。`);
+      continue;
+    }
+    try {
+      parseDateInput(item.expirationDate);
+    } catch {
+      pushError(
+        errors,
+        `vouchers[${i}].expirationDate ("${item.expirationDate}") 不是合法的 YYYY-MM-DD 日期。`,
+      );
+      continue;
+    }
+    if (!isOptionalString(item.code)) {
+      pushError(errors, `vouchers[${i}].code 若存在必须是字符串。`);
+      continue;
+    }
+    if (!isOptionalString(item.note)) {
+      pushError(errors, `vouchers[${i}].note 若存在必须是字符串。`);
+      continue;
+    }
+    if (typeof item.status !== 'string' || !VALID_VOUCHER_STATUSES.has(item.status)) {
+      pushError(errors, `vouchers[${i}].status ("${String(item.status)}") 不是合法的状态值。`);
+      continue;
+    }
+
+    voucherIds.add(item.id);
+    vouchers.push({
+      id: item.id,
+      ...(item.cardId && item.cardId.trim().length > 0 ? { cardId: item.cardId } : {}),
+      title: item.title,
+      type: item.type as VoucherType,
+      value: item.value,
+      currency: item.currency,
+      expirationDate: item.expirationDate,
+      ...(item.code !== undefined ? { code: item.code } : {}),
+      ...(item.note !== undefined ? { note: item.note } : {}),
+      status: item.status as VoucherStatus,
+    });
+  }
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+
+  const canonicalData = toCanonicalAppData({
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    lastModified: payload.lastModified as string,
+    cards,
+    benefits,
+    benefitRecords,
+    vouchers,
+  });
+
+  return {
+    ok: true,
+    data: canonicalData,
+    summary: summarizeAppData(canonicalData),
+    migrated: migratedResult.migrated,
+  };
+}

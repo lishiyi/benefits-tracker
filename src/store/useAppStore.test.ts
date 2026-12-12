@@ -229,5 +229,62 @@ describe('appStoreReducer', () => {
       deleted.data.benefitRecords[makeBenefitRecordKey('ben-custom-1', '2026-Q2')],
     ).toBeUndefined();
   });
+
+  it('adds, updates (with expiration status transitions), auto-expires, deletes vouchers, and replaces AppData', () => {
+    const state = createInitialState();
+
+    const added = appStoreReducer(state, {
+      type: 'ADD_VOUCHER',
+      voucher: {
+        id: 'vch-new-1',
+        title: 'Demo Airline Credit',
+        type: 'airline-credit',
+        value: 150,
+        currency: 'USD',
+        expirationDate: '2026-06-01',
+        code: 'DEMO-AIR-150',
+        status: 'active',
+      },
+      now: '2026-05-10T23:00:00.000Z',
+    });
+    expect(added.data.vouchers.some((v) => v.id === 'vch-new-1')).toBe(true);
+
+    // Passive expiration sync marks overdue vouchers expired WITHOUT changing lastModified
+    const syncedExpired = appStoreReducer(added, {
+      type: 'SYNC_EXPIRED_VOUCHERS',
+      todayIso: '2026-06-05',
+    });
+    expect(syncedExpired.data.vouchers.find((v) => v.id === 'vch-new-1')?.status).toBe('expired');
+    expect(syncedExpired.data.lastModified).toBe('2026-05-10T23:00:00.000Z');
+
+    // Extending expirationDate on an expired voucher automatically reactivates it
+    const extended = appStoreReducer(syncedExpired, {
+      type: 'UPDATE_VOUCHER',
+      voucherId: 'vch-new-1',
+      patch: { expirationDate: '2026-08-01', note: 'Extended voucher' },
+      todayIso: '2026-06-05',
+      now: '2026-06-05T10:00:00.000Z',
+    });
+    const edited = extended.data.vouchers.find((v) => v.id === 'vch-new-1');
+    expect(edited?.status).toBe('active');
+    expect(edited?.note).toBe('Extended voucher');
+
+    const deleted = appStoreReducer(extended, {
+      type: 'DELETE_VOUCHER',
+      voucherId: 'vch-new-1',
+      now: '2026-06-05T10:05:00.000Z',
+    });
+    expect(deleted.data.vouchers.some((v) => v.id === 'vch-new-1')).toBe(false);
+
+    // REPLACE_APP_DATA preserves payload.lastModified exactly (critical for Gist pull parity)
+    const remotePayload = createDemoAppData('2026-07-01');
+    const replaced = appStoreReducer(deleted, {
+      type: 'REPLACE_APP_DATA',
+      payload: remotePayload,
+    });
+    expect(replaced.data).toEqual(remotePayload);
+    expect(replaced.data.lastModified).toBe(remotePayload.lastModified);
+  });
 });
+
 

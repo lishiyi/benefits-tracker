@@ -11,6 +11,12 @@ import {
 } from 'react';
 import { createDemoAppData } from '../data/demoData';
 import {
+  calculateDaysRemaining,
+  formatCalendarDate,
+  parseDateInput,
+} from '../engine/cycleEngine';
+import { expireOverdueVouchers } from '../engine/voucherEngine';
+import {
   clearAppData,
   createEmptyAppData,
   loadAppDataWithStatus,
@@ -24,6 +30,9 @@ import {
   type BenefitFrequency,
   type BenefitRecord,
   type Card,
+  type Voucher,
+  type VoucherStatus,
+  type VoucherType,
 } from '../types/models';
 
 export interface CardDraft {
@@ -48,6 +57,22 @@ export interface BenefitDraft {
 }
 
 export type BenefitUpdatePatch = Partial<BenefitDraft>;
+
+export interface VoucherDraft {
+  title: string;
+  type: VoucherType;
+  value: number;
+  currency: string;
+  /** Expiration date in `YYYY-MM-DD` format. */
+  expirationDate: string;
+  cardId?: string;
+  code?: string;
+  note?: string;
+}
+
+export type VoucherUpdatePatch = Partial<VoucherDraft> & {
+  status?: VoucherStatus;
+};
 
 export interface AppStoreState {
   data: AppData;
@@ -86,8 +111,29 @@ type AppStoreAction =
   | {
       type: 'SET_VOUCHER_STATUS';
       voucherId: string;
-      status: 'active' | 'used' | 'expired';
+      status: VoucherStatus;
       now: string;
+    }
+  | {
+      type: 'ADD_VOUCHER';
+      voucher: Voucher;
+      now: string;
+    }
+  | {
+      type: 'UPDATE_VOUCHER';
+      voucherId: string;
+      patch: VoucherUpdatePatch;
+      todayIso: string;
+      now: string;
+    }
+  | {
+      type: 'DELETE_VOUCHER';
+      voucherId: string;
+      now: string;
+    }
+  | {
+      type: 'SYNC_EXPIRED_VOUCHERS';
+      todayIso: string;
     }
   | {
       type: 'ADD_CARD_WITH_BENEFITS';
@@ -127,6 +173,10 @@ type AppStoreAction =
       type: 'DELETE_BENEFIT';
       benefitId: string;
       now: string;
+    }
+  | {
+      type: 'REPLACE_APP_DATA';
+      payload: AppData;
     }
   | {
       type: 'LOAD_DEMO_DATA';
@@ -274,6 +324,104 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
           ...state.data,
           lastModified: action.now,
           vouchers: nextVouchers,
+        },
+      };
+    }
+
+    case 'ADD_VOUCHER': {
+      return {
+        ...state,
+        loadStatus: 'loaded',
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          vouchers: [...state.data.vouchers, action.voucher],
+        },
+      };
+    }
+
+    case 'UPDATE_VOUCHER': {
+      const nextVouchers = state.data.vouchers.map((voucher) => {
+        if (voucher.id !== action.voucherId) {
+          return voucher;
+        }
+        const trimmedCardId =
+          action.patch.cardId !== undefined ? action.patch.cardId.trim() : undefined;
+        const trimmedCode =
+          action.patch.code !== undefined ? action.patch.code.trim() : undefined;
+        const trimmedNote =
+          action.patch.note !== undefined ? action.patch.note.trim() : undefined;
+        const nextExpirationDate =
+          action.patch.expirationDate !== undefined
+            ? action.patch.expirationDate.trim()
+            : voucher.expirationDate;
+
+        let nextStatus: VoucherStatus = action.patch.status ?? voucher.status;
+        if (action.patch.status === undefined && action.patch.expirationDate !== undefined) {
+          const daysRemaining = calculateDaysRemaining(nextExpirationDate, action.todayIso);
+          if (voucher.status === 'active' && daysRemaining < 0) {
+            nextStatus = 'expired';
+          } else if (voucher.status === 'expired' && daysRemaining >= 0) {
+            nextStatus = 'active';
+          }
+        }
+
+        return {
+          ...voucher,
+          ...(action.patch.title !== undefined ? { title: action.patch.title.trim() } : {}),
+          ...(action.patch.type !== undefined ? { type: action.patch.type } : {}),
+          ...(action.patch.value !== undefined
+            ? { value: Math.max(0, roundCurrency(action.patch.value)) }
+            : {}),
+          ...(action.patch.currency !== undefined
+            ? { currency: action.patch.currency.trim().toUpperCase() || 'USD' }
+            : {}),
+          expirationDate: nextExpirationDate,
+          ...(action.patch.cardId !== undefined
+            ? { cardId: trimmedCardId && trimmedCardId.length > 0 ? trimmedCardId : undefined }
+            : {}),
+          ...(action.patch.code !== undefined
+            ? { code: trimmedCode && trimmedCode.length > 0 ? trimmedCode : undefined }
+            : {}),
+          ...(action.patch.note !== undefined
+            ? { note: trimmedNote && trimmedNote.length > 0 ? trimmedNote : undefined }
+            : {}),
+          status: nextStatus,
+        };
+      });
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          vouchers: nextVouchers,
+        },
+      };
+    }
+
+    case 'DELETE_VOUCHER': {
+      const nextVouchers = state.data.vouchers.filter((voucher) => voucher.id !== action.voucherId);
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          vouchers: nextVouchers,
+        },
+      };
+    }
+
+    case 'SYNC_EXPIRED_VOUCHERS': {
+      const { vouchers, expiredIds } = expireOverdueVouchers(state.data.vouchers, action.todayIso);
+      if (expiredIds.length === 0) {
+        return state;
+      }
+      // Preserve lastModified so passive date rollovers never trigger false sync conflicts.
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          vouchers,
         },
       };
     }
@@ -430,6 +578,15 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
       };
     }
 
+    case 'REPLACE_APP_DATA': {
+      return {
+        ...state,
+        loadStatus: 'loaded',
+        storageError: undefined,
+        data: action.payload,
+      };
+    }
+
     case 'LOAD_DEMO_DATA': {
       return {
         ...state,
@@ -471,6 +628,9 @@ export interface AppStoreContextValue {
   restoreBenefit: (benefitId: string, cycleKey: string) => void;
   markVoucherUsed: (voucherId: string) => void;
   restoreVoucher: (voucherId: string) => void;
+  addVoucher: (draft: VoucherDraft) => string;
+  updateVoucher: (voucherId: string, patch: VoucherUpdatePatch) => void;
+  deleteVoucher: (voucherId: string) => void;
   addCardWithBenefits: (cardDraft: CardDraft, benefitDrafts?: readonly BenefitDraft[]) => string;
   updateCard: (cardId: string, patch: CardUpdatePatch) => void;
   setCardArchived: (cardId: string, archived: boolean) => void;
@@ -478,6 +638,7 @@ export interface AppStoreContextValue {
   addBenefit: (cardId: string, benefitDraft: BenefitDraft) => string;
   updateBenefit: (benefitId: string, patch: BenefitUpdatePatch) => void;
   deleteBenefit: (benefitId: string) => void;
+  replaceAppData: (payload: AppData) => void;
   loadDemoData: () => void;
   clearAllData: () => void;
 }
@@ -497,6 +658,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(appStoreReducer, undefined, initializeState);
   const isFirstRender = useRef(true);
   const skipNextSave = useRef(false);
+
+  // Automatically mark overdue active vouchers as expired in state & localStorage.
+  useEffect(() => {
+    const todayIso = formatCalendarDate(parseDateInput(new Date()));
+    const { expiredIds } = expireOverdueVouchers(state.data.vouchers, todayIso);
+    if (expiredIds.length > 0) {
+      dispatch({ type: 'SYNC_EXPIRED_VOUCHERS', todayIso });
+    }
+  }, [state.data.vouchers]);
 
   // Persist every state change to localStorage automatically.
   useEffect(() => {
@@ -565,11 +735,72 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const restoreVoucher = useCallback((voucherId: string) => {
+  const restoreVoucher = useCallback(
+    (voucherId: string) => {
+      const target = state.data.vouchers.find((v) => v.id === voucherId);
+      const todayIso = formatCalendarDate(parseDateInput(new Date()));
+      const nextStatus: VoucherStatus =
+        target && calculateDaysRemaining(target.expirationDate, todayIso) < 0
+          ? 'expired'
+          : 'active';
+      dispatch({
+        type: 'SET_VOUCHER_STATUS',
+        voucherId,
+        status: nextStatus,
+        now: new Date().toISOString(),
+      });
+    },
+    [state.data.vouchers],
+  );
+
+  const addVoucher = useCallback((draft: VoucherDraft): string => {
+    const now = new Date().toISOString();
+    const todayIso = formatCalendarDate(parseDateInput(new Date()));
+    const voucherId = createEntityId('vch');
+    const trimmedCardId = draft.cardId?.trim();
+    const trimmedCode = draft.code?.trim();
+    const trimmedNote = draft.note?.trim();
+    const expirationDate = draft.expirationDate.trim();
+    const status: VoucherStatus =
+      calculateDaysRemaining(expirationDate, todayIso) < 0 ? 'expired' : 'active';
+
+    const voucher: Voucher = {
+      id: voucherId,
+      ...(trimmedCardId ? { cardId: trimmedCardId } : {}),
+      title: draft.title.trim(),
+      type: draft.type,
+      value: Math.max(0, roundCurrency(draft.value)),
+      currency: draft.currency.trim().toUpperCase() || 'USD',
+      expirationDate,
+      ...(trimmedCode ? { code: trimmedCode } : {}),
+      ...(trimmedNote ? { note: trimmedNote } : {}),
+      status,
+    };
+
     dispatch({
-      type: 'SET_VOUCHER_STATUS',
+      type: 'ADD_VOUCHER',
+      voucher,
+      now,
+    });
+    return voucherId;
+  }, []);
+
+  const updateVoucher = useCallback((voucherId: string, patch: VoucherUpdatePatch) => {
+    const now = new Date().toISOString();
+    const todayIso = formatCalendarDate(parseDateInput(new Date()));
+    dispatch({
+      type: 'UPDATE_VOUCHER',
       voucherId,
-      status: 'active',
+      patch,
+      todayIso,
+      now,
+    });
+  }, []);
+
+  const deleteVoucher = useCallback((voucherId: string) => {
+    dispatch({
+      type: 'DELETE_VOUCHER',
+      voucherId,
       now: new Date().toISOString(),
     });
   }, []);
@@ -678,6 +909,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const replaceAppData = useCallback((payload: AppData) => {
+    dispatch({
+      type: 'REPLACE_APP_DATA',
+      payload,
+    });
+  }, []);
+
   const loadDemoData = useCallback(() => {
     const now = new Date();
     const demo = createDemoAppData(now);
@@ -716,6 +954,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       restoreBenefit,
       markVoucherUsed,
       restoreVoucher,
+      addVoucher,
+      updateVoucher,
+      deleteVoucher,
       addCardWithBenefits,
       updateCard,
       setCardArchived,
@@ -723,6 +964,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       addBenefit,
       updateBenefit,
       deleteBenefit,
+      replaceAppData,
       loadDemoData,
       clearAllData,
     }),
@@ -737,6 +979,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       restoreBenefit,
       markVoucherUsed,
       restoreVoucher,
+      addVoucher,
+      updateVoucher,
+      deleteVoucher,
       addCardWithBenefits,
       updateCard,
       setCardArchived,
@@ -744,6 +989,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       addBenefit,
       updateBenefit,
       deleteBenefit,
+      replaceAppData,
       loadDemoData,
       clearAllData,
     ],

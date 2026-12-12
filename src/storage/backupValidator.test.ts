@@ -1,0 +1,224 @@
+import { describe, expect, it } from 'vitest';
+import { CURRENT_SCHEMA_VERSION, makeBenefitRecordKey, type AppData } from '../types/models';
+import {
+  buildBackupFilename,
+  serializeAppDataForBackup,
+  summarizeAppData,
+  validateAppDataBackup,
+} from './backupValidator';
+import type { MigrationRegistry } from './localStore';
+
+function createValidSampleAppData(): AppData {
+  const recKey = makeBenefitRecordKey('ben-1', '2026-12');
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    lastModified: '2026-12-12T08:00:00.000Z',
+    cards: [
+      {
+        id: 'card-1',
+        name: 'Sample Travel Card',
+        issuer: 'Demo Bank',
+        nickname: '0000',
+        annualFee: 395,
+        anniversaryDate: '03-15',
+        color: '#1e293b',
+        archived: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'card-2',
+        name: 'Archived Demo Card',
+        issuer: 'Demo Bank',
+        nickname: '9999',
+        annualFee: 95,
+        anniversaryDate: '02-29',
+        color: '#64748b',
+        archived: true,
+        createdAt: '2025-01-01T00:00:00.000Z',
+      },
+    ],
+    benefits: [
+      {
+        id: 'ben-1',
+        cardId: 'card-1',
+        title: 'Monthly Dining Credit',
+        category: 'dining',
+        amount: 15,
+        currency: 'USD',
+        frequency: 'monthly',
+      },
+    ],
+    benefitRecords: {
+      [recKey]: {
+        benefitId: 'ben-1',
+        cycleKey: '2026-12',
+        usedAmount: 10,
+        skipped: false,
+        updatedAt: '2026-12-10T10:00:00.000Z',
+        note: 'Synthetic test note',
+      },
+    },
+    vouchers: [
+      {
+        id: 'vch-1',
+        cardId: 'card-1',
+        title: 'Sample Free Night',
+        type: 'fnc',
+        value: 250,
+        currency: 'USD',
+        expirationDate: '2027-03-14',
+        code: 'DEMO-CODE-001',
+        status: 'active',
+      },
+      {
+        id: 'vch-2',
+        title: 'Used Demo Coupon',
+        type: 'coupon',
+        value: 20,
+        currency: 'USD',
+        expirationDate: '2026-11-01',
+        status: 'used',
+      },
+    ],
+  };
+}
+
+describe('backupValidator', () => {
+  it('accepts valid AppData JSON and computes accurate summary metrics', () => {
+    const sample = createValidSampleAppData();
+    const json = serializeAppDataForBackup(sample);
+    const result = validateAppDataBackup(json);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.migrated).toBe(false);
+    expect(result.data).toEqual(sample);
+    expect(result.summary).toEqual({
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      lastModified: '2026-12-12T08:00:00.000Z',
+      cardCount: 2,
+      activeCardCount: 1,
+      archivedCardCount: 1,
+      benefitCount: 1,
+      benefitRecordCount: 1,
+      voucherCount: 2,
+      activeVoucherCount: 1,
+    });
+  });
+
+  it('rejects empty input, syntax errors, and non-object roots', () => {
+    expect(validateAppDataBackup('')).toMatchObject({ ok: false });
+    expect(validateAppDataBackup('{broken json')).toMatchObject({ ok: false });
+    expect(validateAppDataBackup('[]')).toMatchObject({ ok: false });
+    expect(validateAppDataBackup('"hello"')).toMatchObject({ ok: false });
+    expect(validateAppDataBackup('null')).toMatchObject({ ok: false });
+  });
+
+  it('rejects missing, invalid, or future schemaVersion', () => {
+    const sample = createValidSampleAppData();
+
+    const missingVersion = { ...sample, schemaVersion: undefined };
+    expect(validateAppDataBackup(JSON.stringify(missingVersion)).ok).toBe(false);
+
+    const futureVersion = { ...sample, schemaVersion: CURRENT_SCHEMA_VERSION + 1 };
+    const res = validateAppDataBackup(JSON.stringify(futureVersion));
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.errors[0]).toContain('高于当前应用支持的版本');
+    }
+  });
+
+  it('supports schema migration when migrating older payloads to a higher targetVersion', () => {
+    const v1 = createValidSampleAppData();
+    const migrations: MigrationRegistry = {
+      1: (raw) => ({
+        ...raw,
+        schemaVersion: 2,
+      }),
+    };
+
+    const result = validateAppDataBackup(JSON.stringify(v1), {
+      migrations,
+      targetVersion: 2,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.migrated).toBe(true);
+    }
+  });
+
+  it('rejects dirty cards, invalid anniversary dates, and duplicate IDs', () => {
+    const badAnniversary = createValidSampleAppData();
+    badAnniversary.cards[0]!.anniversaryDate = '02-30';
+    const res1 = validateAppDataBackup(JSON.stringify(badAnniversary));
+    expect(res1.ok).toBe(false);
+    if (!res1.ok) {
+      expect(res1.errors.some((e) => e.includes('anniversaryDate'))).toBe(true);
+    }
+
+    const negativeFee = createValidSampleAppData();
+    negativeFee.cards[0]!.annualFee = -10;
+    expect(validateAppDataBackup(JSON.stringify(negativeFee)).ok).toBe(false);
+
+    const dupCards = createValidSampleAppData();
+    dupCards.cards.push({ ...dupCards.cards[0]! });
+    const res3 = validateAppDataBackup(JSON.stringify(dupCards));
+    expect(res3.ok).toBe(false);
+    if (!res3.ok) {
+      expect(res3.errors.some((e) => e.includes('重复'))).toBe(true);
+    }
+  });
+
+  it('rejects dangling benefit cardId references and invalid frequency values', () => {
+    const dangling = createValidSampleAppData();
+    dangling.benefits[0]!.cardId = 'non-existent-card';
+    const res1 = validateAppDataBackup(JSON.stringify(dangling));
+    expect(res1.ok).toBe(false);
+    if (!res1.ok) {
+      expect(res1.errors.some((e) => e.includes('未匹配到任何卡片'))).toBe(true);
+    }
+
+    const badFreq = createValidSampleAppData();
+    (badFreq.benefits[0] as unknown as Record<string, unknown>).frequency = 'weekly';
+    expect(validateAppDataBackup(JSON.stringify(badFreq)).ok).toBe(false);
+  });
+
+  it('rejects invalid benefitRecords and invalid voucher dates/types/statuses', () => {
+    const badRecord = createValidSampleAppData();
+    const key = makeBenefitRecordKey('ben-1', '2026-12');
+    badRecord.benefitRecords[key]!.usedAmount = -5;
+    expect(validateAppDataBackup(JSON.stringify(badRecord)).ok).toBe(false);
+
+    const badVoucherDate = createValidSampleAppData();
+    badVoucherDate.vouchers[0]!.expirationDate = '2026-02-30';
+    const res2 = validateAppDataBackup(JSON.stringify(badVoucherDate));
+    expect(res2.ok).toBe(false);
+    if (!res2.ok) {
+      expect(res2.errors.some((e) => e.includes('expirationDate'))).toBe(true);
+    }
+
+    const badVoucherType = createValidSampleAppData();
+    (badVoucherType.vouchers[0] as unknown as Record<string, unknown>).type = 'mystery';
+    expect(validateAppDataBackup(JSON.stringify(badVoucherType)).ok).toBe(false);
+
+    const badVoucherStatus = createValidSampleAppData();
+    (badVoucherStatus.vouchers[0] as unknown as Record<string, unknown>).status = 'deleted';
+    expect(validateAppDataBackup(JSON.stringify(badVoucherStatus)).ok).toBe(false);
+  });
+
+  it('never leaks unexpected credential fields when serializing backups and builds dated filenames', () => {
+    const dirtyWithSecret = {
+      ...createValidSampleAppData(),
+      token: 'ghp_FAKE_TOKEN_SHOULD_NOT_APPEAR',
+      gistId: 'fake_gist_id',
+    } as AppData;
+
+    const exported = serializeAppDataForBackup(dirtyWithSecret);
+    expect(exported).not.toContain('ghp_FAKE_TOKEN_SHOULD_NOT_APPEAR');
+    expect(exported).not.toContain('fake_gist_id');
+
+    expect(buildBackupFilename('2026-12-12')).toBe('cardperk-backup-2026-12-12.json');
+    expect(summarizeAppData(dirtyWithSecret).cardCount).toBe(2);
+  });
+});

@@ -12,28 +12,33 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 |  src/App.tsx + src/components/ (AppShell, DashboardView, KpiBar,      |
 |  RadarFilterBar, RadarItemCard, PartialRedeemModal, CardsView,        |
 |  CardItemPanel, AddCardWizardModal, CardEditorModal,                  |
-|  BenefitEditorModal, ConfirmDialog, PlaceholderTabView)               |
+|  BenefitEditorModal, VouchersView, VoucherCard, VoucherEditorModal,   |
+|  SettingsView, BackupImportModal, SyncConflictModal, ConfirmDialog)   |
 +-----------------------------+-----------------------------------------+
                               |
-            +-----------------+-----------------+
-            v                                   v
-+------------------------+         +----------------------------+
-|   Pure Domain Engines  |         |  Global State & Storage    |
-| src/engine/            |         | src/store/useAppStore.ts   |
-|   cycleEngine.ts       |         |   - Context + useReducer   |
-|   dashboardEngine.ts   |         |   - Card/Benefit CRUD      |
-|   cardRoiEngine.ts     |         |   - Auto lastModified sync |
-|   - 5 cycle types      |         | src/storage/localStore.ts  |
-|   - KPI, ROI & urgency |         |   - Safe JSON & migrations |
-+-----------+------------+         +-------------+--------------+
-            |                                    v
-            +----------------+      +---------------------------+
-                             |      |   Browser localStorage    |
-                             v      |  key: cardperk:app-data   |
-                  +---------------------+
-                  |  Domain Data Models |
-                  | src/types/models.ts |
-                  +---------------------+
+      +-----------------------+-----------------------+
+      v                       v                       v
++------------------------+  +---------------------+  +-------------------------+
+|   Pure Domain Engines  |  | Global State/Store  |  |  Backup & Cloud Sync    |
+| src/engine/            |  | src/store/          |  | src/storage/            |
+|   cycleEngine.ts       |  |   useAppStore.ts    |  |   backupValidator.ts    |
+|   dashboardEngine.ts   |  | src/storage/        |  |   localStore.ts         |
+|   cardRoiEngine.ts     |  |   localStore.ts     |  | src/sync/gistSync.ts    |
+|   voucherEngine.ts     |  |                     |  |   - Private Gist API    |
+|                        |  |                     |  |   - Conflict evaluation |
++-----------+------------+  +----------+----------+  +------------+------------+
+            |                          |                          |
+            |                          v                          v
+            |               +---------------------+  +-------------------------+
+            |               | Browser localStorage|  | Isolated Sync Config    |
+            |               | cardperk:app-data   |  | cardperk:gist-sync-     |
+            |               +---------------------+  |   config (never synced) |
+            |                                        +-------------------------+
+            v
+  +---------------------+
+  |  Domain Data Models |
+  | src/types/models.ts |
+  +---------------------+
 ```
 
 ## 2. Module Structure
@@ -41,16 +46,19 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 - **`index.html` & `src/main.tsx`**: Application entry point; mounts React root and registers the incremental Service Worker in production builds.
 - **`src/types/models.ts`**: Canonical interfaces, union types, `CURRENT_SCHEMA_VERSION = 1`, and composite record key helper (`makeBenefitRecordKey`).
 - **`src/engine/cycleEngine.ts`**: Pure cycle calculation engine computing `cycleKey`, `startDate`, `endDate`, `daysRemaining`, and `urgency` across all five benefit frequencies.
-- **`src/engine/dashboardEngine.ts`**: Pure dashboard aggregation engine computing annual KPI metrics (`annualRedeemedTotal`, `totalAnnualFee`, `netValue`, `recoveryRate`, `currentCycleRemainingTotal`), sorting active benefits and vouchers by `daysRemaining`, grouping into urgency tiers (`urgent` / `warning` / `normal`), and separating completed/skipped items.
+- **`src/engine/dashboardEngine.ts`**: Pure dashboard aggregation engine computing annual KPI metrics (`annualRedeemedTotal`, `totalAnnualFee`, `netValue`, `recoveryRate`, `currentCycleRemainingTotal`), sorting active benefits and non-expired vouchers by `daysRemaining`, grouping into urgency tiers (`urgent` / `warning` / `normal`), and separating completed/skipped items.
 - **`src/engine/cardRoiEngine.ts`**: Pure per-card ROI and anniversary engine (`calculateCardAnnualRoi`, `calculateDaysUntilNextAnniversary`, `buildCardsPortfolio`) calculating single-card annual fee recovery progress, net breakeven surplus/deficit, annualized potential value, next anniversary countdown, and active vs. archived card grouping.
-- **`src/engine/*.test.ts`**: Vitest unit test suites for `cycleEngine`, `dashboardEngine`, and `cardRoiEngine`.
+- **`src/engine/voucherEngine.ts`**: Pure voucher wallet engine (`resolveEffectiveVoucherStatus`, `expireOverdueVouchers`, `buildVoucherWalletSnapshot`) supporting voucher-type filtering, ascending countdown sorting, and automatic transition of overdue active vouchers to `expired` in the history section.
+- **`src/engine/*.test.ts`**: Vitest unit test suites for `cycleEngine`, `dashboardEngine`, `cardRoiEngine`, and `voucherEngine`.
 - **`src/storage/localStore.ts`**: Defensive `localStorage` persistence wrapper with empty-state initialization, runtime structural validation/sanitization, and sequential version migration hooks.
-- **`src/storage/localStore.test.ts`**: Unit tests verifying read/write roundtrips, corruption recovery, and version migration behavior.
-- **`src/store/useAppStore.ts` & `src/store/useAppStore.test.ts`**: React Context + `useReducer` global state store synchronized with `localStore`, automatically updating `lastModified` on every mutation and exposing redemption, skip/restore, voucher status, Card/Benefit CRUD (including atomic template import, archive toggle, and cascading delete), and synthetic demo data actions.
+- **`src/storage/backupValidator.ts`**: Strict Schema validator (`validateAppDataBackup`), canonical credential-free backup serializer (`serializeAppDataForBackup`), dated filename generator (`buildBackupFilename`), and entity count summarizer (`summarizeAppData`) used before JSON import and Gist pull.
+- **`src/storage/*.test.ts`**: Unit tests verifying read/write roundtrips, corruption recovery, schema migrations, strict JSON validation error reporting, and credential isolation.
+- **`src/sync/gistSync.ts` & `src/sync/gistSync.test.ts`**: GitHub Private Gist bidirectional sync client (`createPrivateGist`, `fetchRemoteGistData`, `updateRemoteGistData`, `pullFromGist`, `pushToGist`), isolated credential persistence (`cardperk:gist-sync-config`), and deterministic conflict evaluator (`evaluateSyncConflict`) with mocked-`fetch` unit tests.
+- **`src/store/useAppStore.ts` & `src/store/useAppStore.test.ts`**: React Context + `useReducer` global state store synchronized with `localStore`, automatically updating `lastModified` on user mutations, passively transitioning overdue vouchers to `expired` without timestamp drift, and exposing redemption, skip/restore, Card/Benefit/Voucher CRUD, full `AppData` replacement, and synthetic demo data actions.
 - **`src/data/cardPresets.ts`**: Pure data catalog of popular high-annual-fee credit card templates (`CARD_PRESETS`, `CARD_COLOR_SWATCHES`, `CARD_PRESETS_DISCLAIMER`) for one-click wizard import.
 - **`src/data/demoData.ts`**: Strictly synthetic demo dataset generator anchored to an injectable reference date for empty-state previewing.
-- **`src/components/`**: Mobile-first presentation layer (`AppShell`, `DashboardView`, `KpiBar`, `RadarFilterBar`, `RadarItemCard`, `PartialRedeemModal`, `CardsView`, `CardItemPanel`, `AddCardWizardModal`, `CardEditorModal`, `BenefitEditorModal`, `ConfirmDialog`, `PlaceholderTabView`).
-- **`src/utils/formatters.ts`**: Pure display formatters for currency, frequencies, voucher types, and countdown labels.
+- **`src/components/`**: Mobile-first presentation layer (`AppShell`, `DashboardView`, `KpiBar`, `RadarFilterBar`, `RadarItemCard`, `PartialRedeemModal`, `CardsView`, `CardItemPanel`, `AddCardWizardModal`, `CardEditorModal`, `BenefitEditorModal`, `VouchersView`, `VoucherCard`, `VoucherEditorModal`, `SettingsView`, `BackupImportModal`, `SyncConflictModal`, `ConfirmDialog`).
+- **`src/utils/formatters.ts`**: Pure display formatters for currency, frequencies, voucher types, countdown labels, short dates, and timestamps.
 - **`src/pwa/registerSw.ts` & `public/sw.js`**: 3-tier Service Worker caching (`shell`, `chunks`, `media`) with `version.json` delta pre-warming (`SYNC_DELTA`).
 - **`vite.config.ts`**: Vite + Tailwind CSS v4 + Vitest configuration, vendor chunk splitting (`vendor-react`, `vendor-icons`), relative base (`./`) for GitHub Pages portability, and build-time `version.json` emitter.
 
@@ -154,7 +162,17 @@ Indexed in `AppData.benefitRecords` using `makeBenefitRecordKey(benefitId, cycle
   - `warning`: `8 <= daysRemaining <= 30`
   - `normal`: `daysRemaining > 30`
 
-## 5. Deployment & Caching Architecture
+## 5. Local Backup & GitHub Private Gist Sync
+
+- **Strict Import Validation (`src/storage/backupValidator.ts`)**: Before restoring local JSON backups (uploaded file or pasted text) or applying pulled Gist data, `validateAppDataBackup()` validates JSON syntax, `schemaVersion` bounds/migrations, ISO timestamps, duplicate IDs, calendar date validity (`MM-DD` / `YYYY-MM-DD`), enum membership, and `benefit.cardId` referential integrity. Invalid payloads are rejected with actionable error messages without modifying local state.
+- **Credential Isolation**: GitHub Personal Access Token (`gist` scope only) and `Gist ID` live exclusively under `localStorage["cardperk:gist-sync-config"]`. `serializeAppDataForBackup()` whitelists canonical `AppData` fields so sync credentials can never leak into downloaded JSON backups or uploaded `cardperk-data.json` files.
+- **Bidirectional Conflict Protection (`src/sync/gistSync.ts`)**:
+  - **Create Private Gist**: `POST /gists` with `public: false` and `cardperk-data.json`.
+  - **Pull & Push Pre-flight**: `evaluateSyncConflict()` compares local and remote `lastModified` timestamps and canonical content before any overwrite:
+    - Pushing when remote is newer (`remote-newer`), pulling when local is newer (`local-newer`), matching timestamps with different payloads (`diverged-same-timestamp`), or unparseable timestamps (`invalid-timestamp`) pause the sync and surface `SyncConflictModal` with side-by-side summaries.
+    - Overwrites happen only after the user explicitly chooses "使用云端覆盖本地" or "用本地强制覆盖云端".
+
+## 6. Deployment & Caching Architecture
 
 - **GitHub Pages**: Deployed via `.github/workflows/deploy.yml` after running `npm run typecheck && npm run test && npm run build`.
 - **Incremental Updates**:

@@ -208,11 +208,11 @@ export function buildDashboardSnapshot(
     }
     const card = voucher.cardId ? activeCardMap.get(voucher.cardId) : undefined;
 
-    if (voucher.status === 'expired') {
+    const daysRemaining = calculateDaysRemaining(voucher.expirationDate, todayIso);
+    if (voucher.status === 'expired' || (voucher.status === 'active' && daysRemaining < 0)) {
       continue;
     }
 
-    const daysRemaining = calculateDaysRemaining(voucher.expirationDate, todayIso);
     const urgency = getUrgencyLevel(daysRemaining);
 
     const item: VoucherRadarItem = {
