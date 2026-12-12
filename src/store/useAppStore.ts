@@ -20,8 +20,34 @@ import {
 import {
   makeBenefitRecordKey,
   type AppData,
+  type Benefit,
+  type BenefitFrequency,
   type BenefitRecord,
+  type Card,
 } from '../types/models';
+
+export interface CardDraft {
+  name: string;
+  issuer: string;
+  nickname: string;
+  annualFee: number;
+  /** Cardmember anniversary date in `MM-DD` format. */
+  anniversaryDate: string;
+  color: string;
+}
+
+export type CardUpdatePatch = Partial<CardDraft>;
+
+export interface BenefitDraft {
+  title: string;
+  category: string;
+  amount: number;
+  currency: string;
+  frequency: BenefitFrequency;
+  notes?: string;
+}
+
+export type BenefitUpdatePatch = Partial<BenefitDraft>;
 
 export interface AppStoreState {
   data: AppData;
@@ -64,6 +90,45 @@ type AppStoreAction =
       now: string;
     }
   | {
+      type: 'ADD_CARD_WITH_BENEFITS';
+      card: Card;
+      benefits: Benefit[];
+      now: string;
+    }
+  | {
+      type: 'UPDATE_CARD';
+      cardId: string;
+      patch: CardUpdatePatch;
+      now: string;
+    }
+  | {
+      type: 'SET_CARD_ARCHIVED';
+      cardId: string;
+      archived: boolean;
+      now: string;
+    }
+  | {
+      type: 'DELETE_CARD';
+      cardId: string;
+      now: string;
+    }
+  | {
+      type: 'ADD_BENEFIT';
+      benefit: Benefit;
+      now: string;
+    }
+  | {
+      type: 'UPDATE_BENEFIT';
+      benefitId: string;
+      patch: BenefitUpdatePatch;
+      now: string;
+    }
+  | {
+      type: 'DELETE_BENEFIT';
+      benefitId: string;
+      now: string;
+    }
+  | {
       type: 'LOAD_DEMO_DATA';
       payload: AppData;
       now: string;
@@ -79,6 +144,13 @@ type AppStoreAction =
 
 function roundCurrency(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+function createEntityId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
 export function appStoreReducer(state: AppStoreState, action: AppStoreAction): AppStoreState {
@@ -206,6 +278,158 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
       };
     }
 
+    case 'ADD_CARD_WITH_BENEFITS': {
+      return {
+        ...state,
+        loadStatus: 'loaded',
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          cards: [...state.data.cards, action.card],
+          benefits: [...state.data.benefits, ...action.benefits],
+        },
+      };
+    }
+
+    case 'UPDATE_CARD': {
+      const nextCards = state.data.cards.map((card) => {
+        if (card.id !== action.cardId) {
+          return card;
+        }
+        return {
+          ...card,
+          ...(action.patch.name !== undefined ? { name: action.patch.name.trim() } : {}),
+          ...(action.patch.issuer !== undefined ? { issuer: action.patch.issuer.trim() } : {}),
+          ...(action.patch.nickname !== undefined ? { nickname: action.patch.nickname.trim() } : {}),
+          ...(action.patch.annualFee !== undefined
+            ? { annualFee: Math.max(0, roundCurrency(action.patch.annualFee)) }
+            : {}),
+          ...(action.patch.anniversaryDate !== undefined
+            ? { anniversaryDate: action.patch.anniversaryDate.trim() }
+            : {}),
+          ...(action.patch.color !== undefined ? { color: action.patch.color.trim() } : {}),
+        };
+      });
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          cards: nextCards,
+        },
+      };
+    }
+
+    case 'SET_CARD_ARCHIVED': {
+      const nextCards = state.data.cards.map((card) =>
+        card.id === action.cardId ? { ...card, archived: action.archived } : card,
+      );
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          cards: nextCards,
+        },
+      };
+    }
+
+    case 'DELETE_CARD': {
+      const removedBenefitIds = new Set(
+        state.data.benefits
+          .filter((benefit) => benefit.cardId === action.cardId)
+          .map((benefit) => benefit.id),
+      );
+      const nextCards = state.data.cards.filter((card) => card.id !== action.cardId);
+      const nextBenefits = state.data.benefits.filter((benefit) => benefit.cardId !== action.cardId);
+
+      const nextRecords: Record<string, BenefitRecord> = {};
+      for (const [key, record] of Object.entries(state.data.benefitRecords)) {
+        if (!removedBenefitIds.has(record.benefitId)) {
+          nextRecords[key] = record;
+        }
+      }
+
+      const nextVouchers = state.data.vouchers.map((voucher) =>
+        voucher.cardId === action.cardId ? { ...voucher, cardId: undefined } : voucher,
+      );
+
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          cards: nextCards,
+          benefits: nextBenefits,
+          benefitRecords: nextRecords,
+          vouchers: nextVouchers,
+        },
+      };
+    }
+
+    case 'ADD_BENEFIT': {
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          benefits: [...state.data.benefits, action.benefit],
+        },
+      };
+    }
+
+    case 'UPDATE_BENEFIT': {
+      const nextBenefits = state.data.benefits.map((benefit) => {
+        if (benefit.id !== action.benefitId) {
+          return benefit;
+        }
+        const trimmedNotes =
+          action.patch.notes !== undefined ? action.patch.notes.trim() : undefined;
+        return {
+          ...benefit,
+          ...(action.patch.title !== undefined ? { title: action.patch.title.trim() } : {}),
+          ...(action.patch.category !== undefined ? { category: action.patch.category.trim() } : {}),
+          ...(action.patch.amount !== undefined
+            ? { amount: Math.max(0, roundCurrency(action.patch.amount)) }
+            : {}),
+          ...(action.patch.currency !== undefined
+            ? { currency: action.patch.currency.trim().toUpperCase() || 'USD' }
+            : {}),
+          ...(action.patch.frequency !== undefined ? { frequency: action.patch.frequency } : {}),
+          ...(action.patch.notes !== undefined
+            ? { notes: trimmedNotes && trimmedNotes.length > 0 ? trimmedNotes : undefined }
+            : {}),
+        };
+      });
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          benefits: nextBenefits,
+        },
+      };
+    }
+
+    case 'DELETE_BENEFIT': {
+      const nextBenefits = state.data.benefits.filter((benefit) => benefit.id !== action.benefitId);
+      const nextRecords: Record<string, BenefitRecord> = {};
+      for (const [key, record] of Object.entries(state.data.benefitRecords)) {
+        if (record.benefitId !== action.benefitId) {
+          nextRecords[key] = record;
+        }
+      }
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          benefits: nextBenefits,
+          benefitRecords: nextRecords,
+        },
+      };
+    }
+
     case 'LOAD_DEMO_DATA': {
       return {
         ...state,
@@ -247,6 +471,13 @@ export interface AppStoreContextValue {
   restoreBenefit: (benefitId: string, cycleKey: string) => void;
   markVoucherUsed: (voucherId: string) => void;
   restoreVoucher: (voucherId: string) => void;
+  addCardWithBenefits: (cardDraft: CardDraft, benefitDrafts?: readonly BenefitDraft[]) => string;
+  updateCard: (cardId: string, patch: CardUpdatePatch) => void;
+  setCardArchived: (cardId: string, archived: boolean) => void;
+  deleteCard: (cardId: string) => void;
+  addBenefit: (cardId: string, benefitDraft: BenefitDraft) => string;
+  updateBenefit: (benefitId: string, patch: BenefitUpdatePatch) => void;
+  deleteBenefit: (benefitId: string) => void;
   loadDemoData: () => void;
   clearAllData: () => void;
 }
@@ -343,6 +574,110 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const addCardWithBenefits = useCallback(
+    (cardDraft: CardDraft, benefitDrafts: readonly BenefitDraft[] = []): string => {
+      const now = new Date().toISOString();
+      const cardId = createEntityId('card');
+      const card: Card = {
+        id: cardId,
+        name: cardDraft.name.trim(),
+        issuer: cardDraft.issuer.trim(),
+        nickname: cardDraft.nickname.trim(),
+        annualFee: Math.max(0, roundCurrency(cardDraft.annualFee)),
+        anniversaryDate: cardDraft.anniversaryDate.trim(),
+        color: cardDraft.color.trim() || '#334155',
+        archived: false,
+        createdAt: now,
+      };
+      const benefits: Benefit[] = benefitDrafts.map((draft) => {
+        const trimmedNotes = draft.notes?.trim();
+        return {
+          id: createEntityId('ben'),
+          cardId,
+          title: draft.title.trim(),
+          category: draft.category.trim() || '其他',
+          amount: Math.max(0, roundCurrency(draft.amount)),
+          currency: draft.currency.trim().toUpperCase() || 'USD',
+          frequency: draft.frequency,
+          ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+        };
+      });
+      dispatch({
+        type: 'ADD_CARD_WITH_BENEFITS',
+        card,
+        benefits,
+        now,
+      });
+      return cardId;
+    },
+    [],
+  );
+
+  const updateCard = useCallback((cardId: string, patch: CardUpdatePatch) => {
+    dispatch({
+      type: 'UPDATE_CARD',
+      cardId,
+      patch,
+      now: new Date().toISOString(),
+    });
+  }, []);
+
+  const setCardArchived = useCallback((cardId: string, archived: boolean) => {
+    dispatch({
+      type: 'SET_CARD_ARCHIVED',
+      cardId,
+      archived,
+      now: new Date().toISOString(),
+    });
+  }, []);
+
+  const deleteCard = useCallback((cardId: string) => {
+    dispatch({
+      type: 'DELETE_CARD',
+      cardId,
+      now: new Date().toISOString(),
+    });
+  }, []);
+
+  const addBenefit = useCallback((cardId: string, benefitDraft: BenefitDraft): string => {
+    const now = new Date().toISOString();
+    const benefitId = createEntityId('ben');
+    const trimmedNotes = benefitDraft.notes?.trim();
+    const benefit: Benefit = {
+      id: benefitId,
+      cardId,
+      title: benefitDraft.title.trim(),
+      category: benefitDraft.category.trim() || '其他',
+      amount: Math.max(0, roundCurrency(benefitDraft.amount)),
+      currency: benefitDraft.currency.trim().toUpperCase() || 'USD',
+      frequency: benefitDraft.frequency,
+      ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+    };
+    dispatch({
+      type: 'ADD_BENEFIT',
+      benefit,
+      now,
+    });
+    return benefitId;
+  }, []);
+
+  const updateBenefit = useCallback((benefitId: string, patch: BenefitUpdatePatch) => {
+    dispatch({
+      type: 'UPDATE_BENEFIT',
+      benefitId,
+      patch,
+      now: new Date().toISOString(),
+    });
+  }, []);
+
+  const deleteBenefit = useCallback((benefitId: string) => {
+    dispatch({
+      type: 'DELETE_BENEFIT',
+      benefitId,
+      now: new Date().toISOString(),
+    });
+  }, []);
+
   const loadDemoData = useCallback(() => {
     const now = new Date();
     const demo = createDemoAppData(now);
@@ -381,6 +716,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       restoreBenefit,
       markVoucherUsed,
       restoreVoucher,
+      addCardWithBenefits,
+      updateCard,
+      setCardArchived,
+      deleteCard,
+      addBenefit,
+      updateBenefit,
+      deleteBenefit,
       loadDemoData,
       clearAllData,
     }),
@@ -395,6 +737,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       restoreBenefit,
       markVoucherUsed,
       restoreVoucher,
+      addCardWithBenefits,
+      updateCard,
+      setCardArchived,
+      deleteCard,
+      addBenefit,
+      updateBenefit,
+      deleteBenefit,
       loadDemoData,
       clearAllData,
     ],

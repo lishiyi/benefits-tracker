@@ -1,18 +1,13 @@
-import { CreditCard, Database, Settings, Sparkles, Ticket, Trash2 } from 'lucide-react';
+import { Database, Settings, Sparkles, Ticket, Trash2 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { CURRENT_SCHEMA_VERSION } from '../types/models';
 import type { NavTab } from './AppShell';
 
 interface PlaceholderTabViewProps {
-  tab: Exclude<NavTab, 'radar'>;
+  tab: Exclude<NavTab, 'radar' | 'cards'>;
 }
 
 const TAB_META = {
-  cards: {
-    icon: CreditCard,
-    title: '卡片管理',
-    description: '即将支持添加信用卡、配置年费、开卡周年日与周期福利模板。',
-  },
   vouchers: {
     icon: Ticket,
     title: '卡券钱包',

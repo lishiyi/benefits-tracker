@@ -10,7 +10,9 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 +-----------------------------------------------------------------------+
 |                           UI Layer (React)                            |
 |  src/App.tsx + src/components/ (AppShell, DashboardView, KpiBar,      |
-|  RadarFilterBar, RadarItemCard, PartialRedeemModal, PlaceholderTabs)  |
+|  RadarFilterBar, RadarItemCard, PartialRedeemModal, CardsView,        |
+|  CardItemPanel, AddCardWizardModal, CardEditorModal,                  |
+|  BenefitEditorModal, ConfirmDialog, PlaceholderTabView)               |
 +-----------------------------+-----------------------------------------+
                               |
             +-----------------+-----------------+
@@ -19,9 +21,10 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 |   Pure Domain Engines  |         |  Global State & Storage    |
 | src/engine/            |         | src/store/useAppStore.ts   |
 |   cycleEngine.ts       |         |   - Context + useReducer   |
-|   dashboardEngine.ts   |         |   - Auto lastModified sync |
+|   dashboardEngine.ts   |         |   - Card/Benefit CRUD      |
+|   cardRoiEngine.ts     |         |   - Auto lastModified sync |
 |   - 5 cycle types      |         | src/storage/localStore.ts  |
-|   - KPI & urgency sort |         |   - Safe JSON & migrations |
+|   - KPI, ROI & urgency |         |   - Safe JSON & migrations |
 +-----------+------------+         +-------------+--------------+
             |                                    v
             +----------------+      +---------------------------+
@@ -39,12 +42,14 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 - **`src/types/models.ts`**: Canonical interfaces, union types, `CURRENT_SCHEMA_VERSION = 1`, and composite record key helper (`makeBenefitRecordKey`).
 - **`src/engine/cycleEngine.ts`**: Pure cycle calculation engine computing `cycleKey`, `startDate`, `endDate`, `daysRemaining`, and `urgency` across all five benefit frequencies.
 - **`src/engine/dashboardEngine.ts`**: Pure dashboard aggregation engine computing annual KPI metrics (`annualRedeemedTotal`, `totalAnnualFee`, `netValue`, `recoveryRate`, `currentCycleRemainingTotal`), sorting active benefits and vouchers by `daysRemaining`, grouping into urgency tiers (`urgent` / `warning` / `normal`), and separating completed/skipped items.
-- **`src/engine/*.test.ts`**: Vitest unit test suites for `cycleEngine` and `dashboardEngine`.
+- **`src/engine/cardRoiEngine.ts`**: Pure per-card ROI and anniversary engine (`calculateCardAnnualRoi`, `calculateDaysUntilNextAnniversary`, `buildCardsPortfolio`) calculating single-card annual fee recovery progress, net breakeven surplus/deficit, annualized potential value, next anniversary countdown, and active vs. archived card grouping.
+- **`src/engine/*.test.ts`**: Vitest unit test suites for `cycleEngine`, `dashboardEngine`, and `cardRoiEngine`.
 - **`src/storage/localStore.ts`**: Defensive `localStorage` persistence wrapper with empty-state initialization, runtime structural validation/sanitization, and sequential version migration hooks.
 - **`src/storage/localStore.test.ts`**: Unit tests verifying read/write roundtrips, corruption recovery, and version migration behavior.
-- **`src/store/useAppStore.ts` & `src/store/useAppStore.test.ts`**: React Context + `useReducer` global state store synchronized with `localStore`, automatically updating `lastModified` on every mutation and exposing redemption, skip/restore, voucher status, and synthetic demo data actions.
+- **`src/store/useAppStore.ts` & `src/store/useAppStore.test.ts`**: React Context + `useReducer` global state store synchronized with `localStore`, automatically updating `lastModified` on every mutation and exposing redemption, skip/restore, voucher status, Card/Benefit CRUD (including atomic template import, archive toggle, and cascading delete), and synthetic demo data actions.
+- **`src/data/cardPresets.ts`**: Pure data catalog of popular high-annual-fee credit card templates (`CARD_PRESETS`, `CARD_COLOR_SWATCHES`, `CARD_PRESETS_DISCLAIMER`) for one-click wizard import.
 - **`src/data/demoData.ts`**: Strictly synthetic demo dataset generator anchored to an injectable reference date for empty-state previewing.
-- **`src/components/`**: Mobile-first presentation layer (`AppShell`, `DashboardView`, `KpiBar`, `RadarFilterBar`, `RadarItemCard`, `PartialRedeemModal`, `PlaceholderTabView`).
+- **`src/components/`**: Mobile-first presentation layer (`AppShell`, `DashboardView`, `KpiBar`, `RadarFilterBar`, `RadarItemCard`, `PartialRedeemModal`, `CardsView`, `CardItemPanel`, `AddCardWizardModal`, `CardEditorModal`, `BenefitEditorModal`, `ConfirmDialog`, `PlaceholderTabView`).
 - **`src/utils/formatters.ts`**: Pure display formatters for currency, frequencies, voucher types, and countdown labels.
 - **`src/pwa/registerSw.ts` & `public/sw.js`**: 3-tier Service Worker caching (`shell`, `chunks`, `media`) with `version.json` delta pre-warming (`SYNC_DELTA`).
 - **`vite.config.ts`**: Vite + Tailwind CSS v4 + Vitest configuration, vendor chunk splitting (`vendor-react`, `vendor-icons`), relative base (`./`) for GitHub Pages portability, and build-time `version.json` emitter.

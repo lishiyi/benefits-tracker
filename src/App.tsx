@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AppShell, type NavTab } from './components/AppShell';
+import { CardsView } from './components/CardsView';
 import { DashboardView } from './components/DashboardView';
 import { PlaceholderTabView } from './components/PlaceholderTabView';
 import { buildDashboardSnapshot } from './engine/dashboardEngine';
@@ -47,7 +48,13 @@ function CardPerkWorkspace() {
       isDark={isDark}
       onToggleTheme={() => setIsDark((prev) => !prev)}
     >
-      {activeTab === 'radar' ? <DashboardView /> : <PlaceholderTabView tab={activeTab} />}
+      {activeTab === 'radar' ? (
+        <DashboardView />
+      ) : activeTab === 'cards' ? (
+        <CardsView />
+      ) : (
+        <PlaceholderTabView tab={activeTab} />
+      )}
     </AppShell>
   );
 }

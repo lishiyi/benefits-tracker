@@ -106,4 +106,128 @@ describe('appStoreReducer', () => {
     expect(cleared.data.vouchers).toHaveLength(0);
     expect(cleared.loadStatus).toBe('empty');
   });
+
+  it('adds a card with batch benefits, updates its anniversaryDate, archives, and cascades delete', () => {
+    const state = createInitialState();
+    const initialCardCount = state.data.cards.length;
+    const initialBenefitCount = state.data.benefits.length;
+
+    const added = appStoreReducer(state, {
+      type: 'ADD_CARD_WITH_BENEFITS',
+      card: {
+        id: 'card-new-1',
+        name: 'Sample Travel Card',
+        issuer: 'Demo Bank',
+        nickname: 'Card #1',
+        annualFee: 395,
+        anniversaryDate: '04-15',
+        color: '#0f172a',
+        archived: false,
+        createdAt: '2026-05-10T21:00:00.000Z',
+      },
+      benefits: [
+        {
+          id: 'ben-new-1',
+          cardId: 'card-new-1',
+          title: 'Annual Travel Credit',
+          category: 'Travel',
+          amount: 300,
+          currency: 'USD',
+          frequency: 'annual-cardmember',
+        },
+      ],
+      now: '2026-05-10T21:00:00.000Z',
+    });
+
+    expect(added.data.cards).toHaveLength(initialCardCount + 1);
+    expect(added.data.benefits).toHaveLength(initialBenefitCount + 1);
+
+    const updated = appStoreReducer(added, {
+      type: 'UPDATE_CARD',
+      cardId: 'card-new-1',
+      patch: { nickname: 'Card #2', anniversaryDate: '09-01', annualFee: 450 },
+      now: '2026-05-10T21:05:00.000Z',
+    });
+    const editedCard = updated.data.cards.find((c) => c.id === 'card-new-1');
+    expect(editedCard?.nickname).toBe('Card #2');
+    expect(editedCard?.anniversaryDate).toBe('09-01');
+    expect(editedCard?.annualFee).toBe(450);
+
+    const archived = appStoreReducer(updated, {
+      type: 'SET_CARD_ARCHIVED',
+      cardId: 'card-new-1',
+      archived: true,
+      now: '2026-05-10T21:10:00.000Z',
+    });
+    expect(archived.data.cards.find((c) => c.id === 'card-new-1')?.archived).toBe(true);
+
+    // Add a record for ben-new-1, then delete the card and ensure records + benefits cascade
+    const withRecord = appStoreReducer(archived, {
+      type: 'REDEEM_BENEFIT_FULL',
+      benefitId: 'ben-new-1',
+      cycleKey: 'CM-2025-09-01',
+      amount: 300,
+      now: '2026-05-10T21:12:00.000Z',
+    });
+    const recKey = makeBenefitRecordKey('ben-new-1', 'CM-2025-09-01');
+    expect(withRecord.data.benefitRecords[recKey]).toBeDefined();
+
+    const deleted = appStoreReducer(withRecord, {
+      type: 'DELETE_CARD',
+      cardId: 'card-new-1',
+      now: '2026-05-10T21:15:00.000Z',
+    });
+    expect(deleted.data.cards.find((c) => c.id === 'card-new-1')).toBeUndefined();
+    expect(deleted.data.benefits.find((b) => b.id === 'ben-new-1')).toBeUndefined();
+    expect(deleted.data.benefitRecords[recKey]).toBeUndefined();
+  });
+
+  it('adds, updates, and deletes individual benefits while cleaning up records', () => {
+    const state = createInitialState();
+
+    const withNewBenefit = appStoreReducer(state, {
+      type: 'ADD_BENEFIT',
+      benefit: {
+        id: 'ben-custom-1',
+        cardId: 'demo-card-platinum',
+        title: 'Custom Monthly Credit',
+        category: 'Dining',
+        amount: 25,
+        currency: 'USD',
+        frequency: 'monthly',
+      },
+      now: '2026-05-10T22:00:00.000Z',
+    });
+    expect(withNewBenefit.data.benefits.some((b) => b.id === 'ben-custom-1')).toBe(true);
+
+    const updated = appStoreReducer(withNewBenefit, {
+      type: 'UPDATE_BENEFIT',
+      benefitId: 'ben-custom-1',
+      patch: { title: 'Updated Credit', amount: 35, frequency: 'quarterly' },
+      now: '2026-05-10T22:05:00.000Z',
+    });
+    const target = updated.data.benefits.find((b) => b.id === 'ben-custom-1');
+    expect(target?.title).toBe('Updated Credit');
+    expect(target?.amount).toBe(35);
+    expect(target?.frequency).toBe('quarterly');
+
+    const withRecord = appStoreReducer(updated, {
+      type: 'REDEEM_BENEFIT_FULL',
+      benefitId: 'ben-custom-1',
+      cycleKey: '2026-Q2',
+      amount: 35,
+      now: '2026-05-10T22:06:00.000Z',
+    });
+
+    const deleted = appStoreReducer(withRecord, {
+      type: 'DELETE_BENEFIT',
+      benefitId: 'ben-custom-1',
+      now: '2026-05-10T22:10:00.000Z',
+    });
+    expect(deleted.data.benefits.find((b) => b.id === 'ben-custom-1')).toBeUndefined();
+    expect(
+      deleted.data.benefitRecords[makeBenefitRecordKey('ben-custom-1', '2026-Q2')],
+    ).toBeUndefined();
+  });
 });
+
