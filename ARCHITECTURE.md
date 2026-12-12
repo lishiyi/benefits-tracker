@@ -7,21 +7,22 @@
 CardPerk is a static, local-first React + TypeScript application hosted on GitHub Pages. It separates domain types, pure calculation logic, local storage persistence, and presentation so core financial-cycle logic remains deterministic, fast, and thoroughly unit-tested.
 
 ```text
-+---------------------------------------------------------------+
-|                         UI Layer (React)                      |
-|               src/App.tsx  (Placeholder in Phase 1)           |
-+-----------------------------+---------------------------------+
++-----------------------------------------------------------------------+
+|                           UI Layer (React)                            |
+|  src/App.tsx + src/components/ (AppShell, DashboardView, KpiBar,      |
+|  RadarFilterBar, RadarItemCard, PartialRedeemModal, PlaceholderTabs)  |
++-----------------------------+-----------------------------------------+
                               |
             +-----------------+-----------------+
             v                                   v
 +------------------------+         +----------------------------+
-|   Pure Cycle Engine    |         |     Local Storage Layer    |
-| src/engine/            |         | src/storage/localStore.ts  |
-|   cycleEngine.ts       |         |   - Safe JSON parsing      |
-|   - 5 cycle types      |         |   - Corruption fallback    |
-|   - Leap/year-end math |         |   - Schema migration hook  |
-|   - Urgency grading    |         +-------------+--------------+
-+-----------+------------+                       |
+|   Pure Domain Engines  |         |  Global State & Storage    |
+| src/engine/            |         | src/store/useAppStore.ts   |
+|   cycleEngine.ts       |         |   - Context + useReducer   |
+|   dashboardEngine.ts   |         |   - Auto lastModified sync |
+|   - 5 cycle types      |         | src/storage/localStore.ts  |
+|   - KPI & urgency sort |         |   - Safe JSON & migrations |
++-----------+------------+         +-------------+--------------+
             |                                    v
             +----------------+      +---------------------------+
                              |      |   Browser localStorage    |
@@ -37,9 +38,14 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 - **`index.html` & `src/main.tsx`**: Application entry point; mounts React root and registers the incremental Service Worker in production builds.
 - **`src/types/models.ts`**: Canonical interfaces, union types, `CURRENT_SCHEMA_VERSION = 1`, and composite record key helper (`makeBenefitRecordKey`).
 - **`src/engine/cycleEngine.ts`**: Pure cycle calculation engine computing `cycleKey`, `startDate`, `endDate`, `daysRemaining`, and `urgency` across all five benefit frequencies.
-- **`src/engine/cycleEngine.test.ts`**: Vitest unit test suite covering all five frequencies plus leap-year, month-end, year-end, and cardmember-anniversary boundary cases.
+- **`src/engine/dashboardEngine.ts`**: Pure dashboard aggregation engine computing annual KPI metrics (`annualRedeemedTotal`, `totalAnnualFee`, `netValue`, `recoveryRate`, `currentCycleRemainingTotal`), sorting active benefits and vouchers by `daysRemaining`, grouping into urgency tiers (`urgent` / `warning` / `normal`), and separating completed/skipped items.
+- **`src/engine/*.test.ts`**: Vitest unit test suites for `cycleEngine` and `dashboardEngine`.
 - **`src/storage/localStore.ts`**: Defensive `localStorage` persistence wrapper with empty-state initialization, runtime structural validation/sanitization, and sequential version migration hooks.
 - **`src/storage/localStore.test.ts`**: Unit tests verifying read/write roundtrips, corruption recovery, and version migration behavior.
+- **`src/store/useAppStore.ts` & `src/store/useAppStore.test.ts`**: React Context + `useReducer` global state store synchronized with `localStore`, automatically updating `lastModified` on every mutation and exposing redemption, skip/restore, voucher status, and synthetic demo data actions.
+- **`src/data/demoData.ts`**: Strictly synthetic demo dataset generator anchored to an injectable reference date for empty-state previewing.
+- **`src/components/`**: Mobile-first presentation layer (`AppShell`, `DashboardView`, `KpiBar`, `RadarFilterBar`, `RadarItemCard`, `PartialRedeemModal`, `PlaceholderTabView`).
+- **`src/utils/formatters.ts`**: Pure display formatters for currency, frequencies, voucher types, and countdown labels.
 - **`src/pwa/registerSw.ts` & `public/sw.js`**: 3-tier Service Worker caching (`shell`, `chunks`, `media`) with `version.json` delta pre-warming (`SYNC_DELTA`).
 - **`vite.config.ts`**: Vite + Tailwind CSS v4 + Vitest configuration, vendor chunk splitting (`vendor-react`, `vendor-icons`), relative base (`./`) for GitHub Pages portability, and build-time `version.json` emitter.
 
