@@ -1,0 +1,151 @@
+# CardPerk Architecture
+
+> Current Schema Version: `schemaVersion: 1`
+
+## 1. System Overview
+
+CardPerk is a static, local-first React + TypeScript application hosted on GitHub Pages. It separates domain types, pure calculation logic, local storage persistence, and presentation so core financial-cycle logic remains deterministic, fast, and thoroughly unit-tested.
+
+```text
++---------------------------------------------------------------+
+|                         UI Layer (React)                      |
+|               src/App.tsx  (Placeholder in Phase 1)           |
++-----------------------------+---------------------------------+
+                              |
+            +-----------------+-----------------+
+            v                                   v
++------------------------+         +----------------------------+
+|   Pure Cycle Engine    |         |     Local Storage Layer    |
+| src/engine/            |         | src/storage/localStore.ts  |
+|   cycleEngine.ts       |         |   - Safe JSON parsing      |
+|   - 5 cycle types      |         |   - Corruption fallback    |
+|   - Leap/year-end math |         |   - Schema migration hook  |
+|   - Urgency grading    |         +-------------+--------------+
++-----------+------------+                       |
+            |                                    v
+            +----------------+      +---------------------------+
+                             |      |   Browser localStorage    |
+                             v      |  key: cardperk:app-data   |
+                  +---------------------+
+                  |  Domain Data Models |
+                  | src/types/models.ts |
+                  +---------------------+
+```
+
+## 2. Module Structure
+
+- **`index.html` & `src/main.tsx`**: Application entry point; mounts React root and registers the incremental Service Worker in production builds.
+- **`src/types/models.ts`**: Canonical interfaces, union types, `CURRENT_SCHEMA_VERSION = 1`, and composite record key helper (`makeBenefitRecordKey`).
+- **`src/engine/cycleEngine.ts`**: Pure cycle calculation engine computing `cycleKey`, `startDate`, `endDate`, `daysRemaining`, and `urgency` across all five benefit frequencies.
+- **`src/engine/cycleEngine.test.ts`**: Vitest unit test suite covering all five frequencies plus leap-year, month-end, year-end, and cardmember-anniversary boundary cases.
+- **`src/storage/localStore.ts`**: Defensive `localStorage` persistence wrapper with empty-state initialization, runtime structural validation/sanitization, and sequential version migration hooks.
+- **`src/storage/localStore.test.ts`**: Unit tests verifying read/write roundtrips, corruption recovery, and version migration behavior.
+- **`src/pwa/registerSw.ts` & `public/sw.js`**: 3-tier Service Worker caching (`shell`, `chunks`, `media`) with `version.json` delta pre-warming (`SYNC_DELTA`).
+- **`vite.config.ts`**: Vite + Tailwind CSS v4 + Vitest configuration, vendor chunk splitting (`vendor-react`, `vendor-icons`), relative base (`./`) for GitHub Pages portability, and build-time `version.json` emitter.
+
+## 3. Data Schema (`schemaVersion: 1`)
+
+All persisted data is stored under `localStorage["cardperk:app-data"]` as a serialized `AppData` JSON object.
+
+### `AppData`
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `schemaVersion` | `number` | Currently `1`. Used to run incremental migrations on load. |
+| `lastModified` | `string` | ISO 8601 UTC timestamp of the last save. |
+| `cards` | `Card[]` | Tracked credit cards. |
+| `benefits` | `Benefit[]` | Recurring benefits linked to cards via `cardId`. |
+| `benefitRecords` | `Record<string, BenefitRecord>` | Map keyed by `${benefitId}::${cycleKey}` for O(1) per-cycle lookup. |
+| `vouchers` | `Voucher[]` | One-off certificates, airline credits, gift cards, and coupons. |
+
+### `Card`
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | `string` | Unique card identifier. |
+| `name` | `string` | Card product name. |
+| `issuer` | `string` | Issuing bank/network name. |
+| `nickname` | `string` | Label to differentiate duplicate cards or record last 4 digits. |
+| `annualFee` | `number` | Annual fee amount. |
+| `anniversaryDate` | `string` | Cardmember anniversary in `MM-DD` format (e.g., `03-15`). |
+| `color` | `string` | Visual accent color token or hex value. |
+| `archived` | `boolean` | Soft-archive flag for closed/inactive cards. |
+| `createdAt` | `string` | ISO 8601 creation timestamp. |
+
+### `Benefit`
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | `string` | Unique benefit identifier. |
+| `cardId` | `string` | Foreign key referencing `Card.id`. |
+| `title` | `string` | Benefit display title. |
+| `category` | `string` | Benefit category (e.g., dining, travel, rideshare). |
+| `amount` | `number` | Total value available per cycle. |
+| `currency` | `string` | ISO 4217 currency code (e.g., `USD`). |
+| `frequency` | `BenefitFrequency` | `'monthly' \| 'quarterly' \| 'semi-annual' \| 'annual-calendar' \| 'annual-cardmember'` |
+| `notes` | `string?` | Optional enrollment or usage notes. |
+
+### `BenefitRecord`
+
+Indexed in `AppData.benefitRecords` using `makeBenefitRecordKey(benefitId, cycleKey)` (`${benefitId}::${cycleKey}`).
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `benefitId` | `string` | Referenced `Benefit.id`. |
+| `cycleKey` | `string` | Deterministic cycle key produced by `cycleEngine`. |
+| `usedAmount` | `number` | Amount redeemed in this cycle (supports partial redemption). |
+| `skipped` | `boolean` | Marks the benefit as intentionally skipped for this cycle. |
+| `updatedAt` | `string` | ISO 8601 timestamp of the latest record update. |
+| `note` | `string?` | Optional per-cycle note. |
+
+### `Voucher`
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | `string` | Unique voucher identifier. |
+| `cardId` | `string?` | Optional associated `Card.id`. |
+| `title` | `string` | Voucher display title. |
+| `type` | `VoucherType` | `'fnc' \| 'airline-credit' \| 'gift-card' \| 'coupon' \| 'other'` |
+| `value` | `number` | Face or estimated value. |
+| `currency` | `string` | ISO 4217 currency code. |
+| `expirationDate` | `string` | Expiration date in `YYYY-MM-DD` format. |
+| `code` | `string?` | Optional voucher/confirmation code. |
+| `note` | `string?` | Optional usage note. |
+| `status` | `VoucherStatus` | `'active' \| 'used' \| 'expired'` |
+
+### Schema Migration Strategy
+
+`localStore.ts` maintains an ordered `MIGRATIONS` registry mapping version `N -> N + 1`. When `loadAppData()` reads persisted data:
+
+1. Invalid JSON or non-object payloads safely fall back to `createEmptyAppData()` without throwing.
+2. Payloads with `schemaVersion < CURRENT_SCHEMA_VERSION` pass sequentially through `MIGRATIONS[v]` until reaching `CURRENT_SCHEMA_VERSION`.
+3. Payloads with `schemaVersion > CURRENT_SCHEMA_VERSION` (future incompatible schema) safely fall back to an empty state instead of crashing.
+4. Structural sanitization ensures required arrays/maps and entity fields conform to expected types before entering React state.
+
+## 4. Cycle Calculation Engine
+
+`src/engine/cycleEngine.ts` uses pure UTC calendar-date arithmetic (`YYYY-MM-DD`) to eliminate DST and timezone drift.
+
+| Frequency | `cycleKey` Format | Period Boundaries |
+| --- | --- | --- |
+| `monthly` | `YYYY-MM` (e.g., `2026-12`) | 1st to actual last day of month (28/29/30/31). |
+| `quarterly` | `YYYY-Q[1-4]` (e.g., `2026-Q4`) | Q1: Jan–Mar, Q2: Apr–Jun, Q3: Jul–Sep, Q4: Oct–Dec. |
+| `semi-annual` | `YYYY-H[1-2]` (e.g., `2026-H2`) | H1: Jan–Jun, H2: Jul–Dec. |
+| `annual-calendar` | `YYYY` (e.g., `2026`) | Jan 1 to Dec 31 of the same calendar year. |
+| `annual-cardmember` | `CM-YYYY-MM-DD` (e.g., `CM-2026-03-15`) | From resolved anniversary date in cycle start year through the day before the next resolved anniversary date. |
+
+### Boundary & Urgency Rules
+
+- **Leap-day anniversaries (`02-29`)**: Resolved to `YYYY-02-29` in leap years and clamped to `YYYY-02-28` in non-leap years so consecutive cardmember years tile the calendar with zero gaps or overlaps.
+- **`daysRemaining`**: Whole calendar days from `today` to `endDate` (`0` when `today === endDate`).
+- **Urgency grading**:
+  - `urgent`: `daysRemaining <= 7`
+  - `warning`: `8 <= daysRemaining <= 30`
+  - `normal`: `daysRemaining > 30`
+
+## 5. Deployment & Caching Architecture
+
+- **GitHub Pages**: Deployed via `.github/workflows/deploy.yml` after running `npm run typecheck && npm run test && npm run build`.
+- **Incremental Updates**:
+  - `vite.config.ts` splits `vendor-react` and `vendor-icons` chunks and emits `dist/version.json` with `buildId`, `builtAt`, and per-file SHA-256 `assetHashes`.
+  - `public/sw.js` separates `cardperk-shell-v1` (Network-First), `cardperk-chunks-v1` (Cache-First forever), and `cardperk-media-v1` (Cache-First with `SYNC_DELTA` hash diffing), and never caches `version.json`.
