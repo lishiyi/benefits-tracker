@@ -56,9 +56,7 @@ function collectPublicAssetHashes(publicAssetsDir: string): Record<string, strin
   return hashes;
 }
 
-function emitVersionManifestPlugin(): Plugin {
-  const builtAt = new Date().toISOString();
-  const buildId = `${getShortGitSha()}-${Date.now().toString(36)}`;
+function emitVersionManifestPlugin(buildId: string, builtAt: string): Plugin {
   let publicDir = '';
 
   return {
@@ -83,11 +81,17 @@ function emitVersionManifestPlugin(): Plugin {
 }
 
 const base = resolveBasePath(process.env.VITE_BASE_PATH);
+const appBuiltAt = new Date().toISOString();
+const appBuildId = `${getShortGitSha()}-${Date.now().toString(36)}`;
 
 export default defineConfig({
   // Supports VITE_BASE_PATH (e.g. /benefits-tracker/) while defaulting to './'
   // so static assets load cleanly on GitHub Pages subpaths and local previews.
   base,
+  define: {
+    __APP_BUILD_ID__: JSON.stringify(appBuildId),
+    __APP_BUILT_AT__: JSON.stringify(appBuiltAt),
+  },
   plugins: [
     react(),
     tailwindcss(),
@@ -125,7 +129,7 @@ export default defineConfig({
         ],
       },
     }),
-    emitVersionManifestPlugin(),
+    emitVersionManifestPlugin(appBuildId, appBuiltAt),
   ],
   build: {
     rollupOptions: {
@@ -136,6 +140,9 @@ export default defineConfig({
           }
           if (id.includes('node_modules/lucide-react/')) {
             return 'vendor-icons';
+          }
+          if (id.includes('/src/data/cardPresets')) {
+            return 'data-presets';
           }
           return undefined;
         },

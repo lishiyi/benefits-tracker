@@ -144,7 +144,7 @@ async function writeStoredAssetHashes(hashes) {
 
 function extractHashedAssetsFromHtml(html, baseUrl) {
   const urls = new Set();
-  const attrRe = /(?:src|href)=["']([^"']+\/assets\/[^"']+-[A-Za-z0-9_-]{6,}\.(?:js|css))["']/g;
+  const attrRe = /(?:src|href)=["']([^"']*\/assets\/[^"']+-[A-Za-z0-9_-]{6,}\.(?:js|css))["']/g;
   let match = attrRe.exec(html);
   while (match !== null) {
     urls.add(new URL(match[1], baseUrl).href);
@@ -159,9 +159,9 @@ async function syncDelta(manifest) {
   const chunksCache = await caches.open(CHUNKS_CACHE);
   const mediaCache = await caches.open(MEDIA_CACHE);
 
-  // 1. Pre-fetch updated index.html and warm only missing hashed chunks.
+  // 1. Pre-fetch updated index.html (bypassing HTTP disk cache) and warm only missing hashed chunks.
   const indexUrl = new URL('index.html', scopeUrl).href;
-  const htmlResponse = await fetch(indexUrl, { cache: 'no-cache' });
+  const htmlResponse = await fetch(indexUrl, { cache: 'reload' });
   let warmedChunks = 0;
 
   if (htmlResponse.ok) {

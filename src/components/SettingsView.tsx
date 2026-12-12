@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -16,11 +16,19 @@ import {
   HelpCircle,
   Loader2,
   PlusCircle,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
+import {
+  applyAppUpdate,
+  checkForAppUpdate,
+  getAppUpdateState,
+  subscribeAppUpdateState,
+  type AppUpdateState,
+} from '../pwa/registerSw';
 import {
   buildBackupFilename,
   serializeAppDataForBackup,
@@ -111,6 +119,12 @@ export function SettingsView() {
 
   // --- Reset / Clear confirmation ---
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+
+  // --- PWA App Version & Auto-Update state ---
+  const [updateState, setUpdateState] = useState<AppUpdateState>(getAppUpdateState);
+  useEffect(() => {
+    return subscribeAppUpdateState(setUpdateState);
+  }, []);
 
   const persistGistConfig = (next: GistSyncConfig) => {
     setGistConfig(next);
@@ -716,7 +730,79 @@ export function SettingsView() {
         )}
       </section>
 
-      {/* Section 3: Demo Data & Local Reset */}
+      {/* Section 3: App Version & Automatic PWA Updates */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+              <RefreshCw className="h-4.5 w-4.5" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                应用版本与自动更新
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                支持 iPhone 主屏幕 PWA 切回前台自动检测增量更新，无需重新添加到主屏幕
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {updateState.status === 'ready' ? (
+              <button
+                type="button"
+                onClick={() => void applyAppUpdate()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-800 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                立即应用新版
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={updateState.status === 'checking' || updateState.status === 'updating'}
+                onClick={() => void checkForAppUpdate({ manual: true, allowAutoReload: false })}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${
+                    updateState.status === 'checking' || updateState.status === 'updating'
+                      ? 'animate-spin'
+                      : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                {updateState.status === 'checking'
+                  ? '检查中...'
+                  : updateState.status === 'updating'
+                    ? '预下载增量...'
+                    : '检查更新'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-100 pt-3 text-[11px] text-slate-500 tabular-nums dark:border-slate-800 dark:text-slate-400">
+          <span>
+            当前构建：<code className="font-mono text-slate-700 dark:text-slate-300">{updateState.currentBuildId}</code>
+          </span>
+          {updateState.currentBuiltAt && (
+            <span>构建时间：{formatTimestamp(updateState.currentBuiltAt)}</span>
+          )}
+          {updateState.status === 'up-to-date' && updateState.lastCheckedAt && (
+            <span className="font-medium text-emerald-600 dark:text-emerald-400">
+              已是最新版本
+            </span>
+          )}
+          {updateState.status === 'ready' && updateState.remoteManifest && (
+            <span className="font-medium text-sky-600 dark:text-sky-400">
+              发现新版本 {updateState.remoteManifest.buildId}，增量资源已就绪
+            </span>
+          )}
+        </div>
+      </section>
+
+      {/* Section 4: Demo Data & Local Reset */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">

@@ -13,8 +13,10 @@ import {
   CARD_COLOR_SWATCHES,
   CARD_PRESETS,
   CARD_PRESETS_DISCLAIMER,
+  PRESET_BANK_LABELS,
   PRESET_CATEGORY_LABELS,
   type CardPreset,
+  type PresetBankGroup,
   type PresetCategory,
 } from '../data/cardPresets';
 import { getDaysInMonth } from '../engine/cycleEngine';
@@ -35,12 +37,20 @@ interface AddCardWizardModalProps {
 }
 
 const MONTHS = Array.from({ length: 12 }, (_, idx) => idx + 1);
+const BANK_KEYS: readonly (PresetBankGroup | 'all')[] = [
+  'all',
+  'amex',
+  'chase',
+  'citi',
+  'capital-one',
+];
 const CATEGORY_KEYS: readonly (PresetCategory | 'all')[] = [
   'all',
   'travel',
   'hotel',
   'dining',
   'airline',
+  'cashback',
 ];
 
 function formatMonthDay(month: number, day: number): string {
@@ -61,6 +71,7 @@ export function AddCardWizardModal({
 
   // Preset mode states
   const [searchQuery, setSearchQuery] = useState('');
+  const [bankFilter, setBankFilter] = useState<PresetBankGroup | 'all'>('all');
   const [categoryFilter, setCategoryFilter] = useState<PresetCategory | 'all'>('all');
   const [selectedPreset, setSelectedPreset] = useState<CardPreset | null>(null);
   const [selectedBenefitIds, setSelectedBenefitIds] = useState<Set<string>>(new Set());
@@ -88,6 +99,7 @@ export function AddCardWizardModal({
     const d = now.getDate();
     setMode(initialMode);
     setSearchQuery('');
+    setBankFilter('all');
     setCategoryFilter('all');
     setSelectedPreset(null);
     setSelectedBenefitIds(new Set());
@@ -121,6 +133,9 @@ export function AddCardWizardModal({
   const filteredPresets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return CARD_PRESETS.filter((preset) => {
+      if (bankFilter !== 'all' && preset.bankGroup !== bankFilter) {
+        return false;
+      }
       if (categoryFilter !== 'all' && preset.category !== categoryFilter) {
         return false;
       }
@@ -132,7 +147,7 @@ export function AddCardWizardModal({
         preset.benefits.some((b) => b.title.toLowerCase().includes(q))
       );
     });
-  }, [searchQuery, categoryFilter]);
+  }, [searchQuery, bankFilter, categoryFilter]);
 
   if (!open) {
     return null;
@@ -326,25 +341,48 @@ export function AddCardWizardModal({
                   />
                 </div>
 
-                {/* Category Filter Chips */}
-                <div className="flex flex-wrap gap-1.5">
-                  {CATEGORY_KEYS.map((cat) => {
-                    const active = categoryFilter === cat;
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setCategoryFilter(cat)}
-                        className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                          active
-                            ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        {PRESET_CATEGORY_LABELS[cat]}
-                      </button>
-                    );
-                  })}
+                {/* Bank Filter Chips */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {BANK_KEYS.map((bank) => {
+                      const active = bankFilter === bank;
+                      return (
+                        <button
+                          key={bank}
+                          type="button"
+                          onClick={() => setBankFilter(bank)}
+                          className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            active
+                              ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {PRESET_BANK_LABELS[bank]}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Category Filter Chips */}
+                  <div className="flex flex-wrap gap-1.5">
+                    {CATEGORY_KEYS.map((cat) => {
+                      const active = categoryFilter === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setCategoryFilter(cat)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                            active
+                              ? 'bg-slate-700 text-white dark:bg-slate-300 dark:text-slate-900'
+                              : 'bg-slate-100/80 text-slate-600 hover:bg-slate-200 dark:bg-slate-800/70 dark:text-slate-400 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {PRESET_CATEGORY_LABELS[cat]}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Preset Grid */}
@@ -372,7 +410,7 @@ export function AddCardWizardModal({
                               {preset.name}
                             </span>
                             <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 tabular-nums dark:bg-slate-800 dark:text-slate-200">
-                              {formatMoney(preset.annualFee)}/年
+                              {preset.annualFee === 0 ? '免年费' : `${formatMoney(preset.annualFee)}/年`}
                             </span>
                           </div>
                           <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
@@ -381,7 +419,11 @@ export function AddCardWizardModal({
                         </div>
 
                         <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
-                          <span>内置 {preset.benefits.length} 项周期福利</span>
+                          <span>
+                            {preset.benefits.length > 0
+                              ? `内置 ${preset.benefits.length} 项周期福利`
+                              : '无固定报销（可自定义）'}
+                          </span>
                           <span className="font-medium text-slate-800 dark:text-slate-200">
                             选择并配置 →
                           </span>
@@ -535,70 +577,80 @@ export function AddCardWizardModal({
 
                 {/* Benefit Checklist */}
                 <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      勾选需要保留的福利项（{selectedBenefitIds.size} /{' '}
-                      {selectedPreset.benefits.length}）
-                    </span>
-                    <div className="flex items-center gap-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSelectedBenefitIds(new Set(selectedPreset.benefits.map((b) => b.id)))
-                        }
-                        className="font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                      >
-                        全选
-                      </button>
-                      <span className="text-slate-300 dark:text-slate-700">|</span>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedBenefitIds(new Set())}
-                        className="font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                      >
-                        清空
-                      </button>
+                  {selectedPreset.benefits.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3.5 py-3 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-300">
+                      该卡为日常返现卡，暂无固定周期报销额度；导入后可随时在「卡片」页手动添加自定义福利或商家 Offer。
                     </div>
-                  </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                          勾选需要保留的福利项（{selectedBenefitIds.size} /{' '}
+                          {selectedPreset.benefits.length}）
+                        </span>
+                        <div className="flex items-center gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedBenefitIds(
+                                new Set(selectedPreset.benefits.map((b) => b.id)),
+                              )
+                            }
+                            className="font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                          >
+                            全选
+                          </button>
+                          <span className="text-slate-300 dark:text-slate-700">|</span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBenefitIds(new Set())}
+                            className="font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                          >
+                            清空
+                          </button>
+                        </div>
+                      </div>
 
-                  <div className="mt-2 space-y-1.5">
-                    {selectedPreset.benefits.map((benefit) => {
-                      const checked = selectedBenefitIds.has(benefit.id);
-                      return (
-                        <label
-                          key={benefit.id}
-                          className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition-colors ${
-                            checked
-                              ? 'border-slate-300 bg-slate-50/90 dark:border-slate-700 dark:bg-slate-800/60'
-                              : 'border-slate-200/70 bg-white opacity-60 hover:opacity-85 dark:border-slate-800 dark:bg-slate-900'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => handleToggleBenefitId(benefit.id)}
-                            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900 dark:border-slate-600 dark:bg-slate-800"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className="text-xs font-semibold text-slate-900 dark:text-white">
-                                {benefit.title}
-                              </span>
-                              <span className="shrink-0 text-xs font-bold text-slate-900 tabular-nums dark:text-white">
-                                {formatMoney(benefit.amount, benefit.currency)}
-                              </span>
-                            </div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                              <span className="rounded bg-slate-200/70 px-1.5 py-0.2 font-medium text-slate-700 dark:bg-slate-700 dark:text-slate-200">
-                                {formatFrequencyLabel(benefit.frequency)}
-                              </span>
-                              {benefit.notes && <span className="truncate">{benefit.notes}</span>}
-                            </div>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
+                      <div className="mt-2 space-y-1.5">
+                        {selectedPreset.benefits.map((benefit) => {
+                          const checked = selectedBenefitIds.has(benefit.id);
+                          return (
+                            <label
+                              key={benefit.id}
+                              className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition-colors ${
+                                checked
+                                  ? 'border-slate-300 bg-slate-50/90 dark:border-slate-700 dark:bg-slate-800/60'
+                                  : 'border-slate-200/70 bg-white opacity-60 hover:opacity-85 dark:border-slate-800 dark:bg-slate-900'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => handleToggleBenefitId(benefit.id)}
+                                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900 dark:border-slate-600 dark:bg-slate-800"
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                                    {benefit.title}
+                                  </span>
+                                  <span className="shrink-0 text-xs font-bold text-slate-900 tabular-nums dark:text-white">
+                                    {formatMoney(benefit.amount, benefit.currency)}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                  <span className="rounded bg-slate-200/70 px-1.5 py-0.2 font-medium text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                                    {formatFrequencyLabel(benefit.frequency)}
+                                  </span>
+                                  {benefit.notes && <span className="truncate">{benefit.notes}</span>}
+                                </div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
                   <p className="mt-2 text-[11px] text-slate-400 dark:text-slate-500">
                     {CARD_PRESETS_DISCLAIMER}
                   </p>
@@ -809,7 +861,9 @@ export function AddCardWizardModal({
               className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
             >
               <Sparkles className="h-4 w-4" aria-hidden="true" />
-              一键导入（含 {selectedBenefitIds.size} 项福利）
+              {selectedBenefitIds.size > 0
+                ? `一键导入（含 ${selectedBenefitIds.size} 项福利）`
+                : '一键导入卡片'}
             </button>
           )}
 
