@@ -7,14 +7,20 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
   type ReactNode,
 } from 'react';
+import { CARD_PRESETS } from '../data/cardPresets';
 import { createDemoAppData } from '../data/demoData';
 import {
   calculateDaysRemaining,
   formatCalendarDate,
   parseDateInput,
 } from '../engine/cycleEngine';
+import {
+  syncAppDataWithPresets,
+  type PresetSyncResult,
+} from '../engine/presetSyncEngine';
 import { expireOverdueVouchers } from '../engine/voucherEngine';
 import {
   clearAppData,
@@ -43,6 +49,8 @@ export interface CardDraft {
   /** Cardmember anniversary date in `MM-DD` format. */
   anniversaryDate: string;
   color: string;
+  presetId?: string;
+  dismissedPresetBenefitIds?: string[];
 }
 
 export type CardUpdatePatch = Partial<CardDraft>;
@@ -54,6 +62,7 @@ export interface BenefitDraft {
   currency: string;
   frequency: BenefitFrequency;
   notes?: string;
+  presetBenefitId?: string;
 }
 
 export type BenefitUpdatePatch = Partial<BenefitDraft>;
@@ -176,6 +185,10 @@ type AppStoreAction =
     }
   | {
       type: 'REPLACE_APP_DATA';
+      payload: AppData;
+    }
+  | {
+      type: 'APPLY_PRESET_SYNC';
       payload: AppData;
     }
   | {
@@ -560,6 +573,7 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
     }
 
     case 'DELETE_BENEFIT': {
+      const targetBenefit = state.data.benefits.find((benefit) => benefit.id === action.benefitId);
       const nextBenefits = state.data.benefits.filter((benefit) => benefit.id !== action.benefitId);
       const nextRecords: Record<string, BenefitRecord> = {};
       for (const [key, record] of Object.entries(state.data.benefitRecords)) {
@@ -567,11 +581,30 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
           nextRecords[key] = record;
         }
       }
+
+      const nextCards =
+        targetBenefit?.presetBenefitId
+          ? state.data.cards.map((card) => {
+              if (card.id !== targetBenefit.cardId) {
+                return card;
+              }
+              const existingDismissed = card.dismissedPresetBenefitIds ?? [];
+              if (existingDismissed.includes(targetBenefit.presetBenefitId!)) {
+                return card;
+              }
+              return {
+                ...card,
+                dismissedPresetBenefitIds: [...existingDismissed, targetBenefit.presetBenefitId!],
+              };
+            })
+          : state.data.cards;
+
       return {
         ...state,
         data: {
           ...state.data,
           lastModified: action.now,
+          cards: nextCards,
           benefits: nextBenefits,
           benefitRecords: nextRecords,
         },
@@ -583,6 +616,13 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
         ...state,
         loadStatus: 'loaded',
         storageError: undefined,
+        data: action.payload,
+      };
+    }
+
+    case 'APPLY_PRESET_SYNC': {
+      return {
+        ...state,
         data: action.payload,
       };
     }
@@ -622,6 +662,9 @@ export interface AppStoreContextValue {
   loadStatus: LoadAppDataResult['status'];
   storageError?: string;
   isDemoDataLoaded: boolean;
+  lastPresetSyncResult: PresetSyncResult | null;
+  dismissPresetSyncBanner: () => void;
+  syncPresetBenefits: (options?: { resetDismissed?: boolean }) => PresetSyncResult;
   redeemBenefitFull: (benefitId: string, cycleKey: string, amount: number) => void;
   redeemBenefitPartial: (benefitId: string, cycleKey: string, deltaAmount: number, note?: string) => void;
   skipBenefit: (benefitId: string, cycleKey: string) => void;
@@ -656,8 +699,30 @@ function initializeState(): AppStoreState {
 
 export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(appStoreReducer, undefined, initializeState);
+  const [lastPresetSyncResult, setLastPresetSyncResult] = useState<PresetSyncResult | null>(null);
   const isFirstRender = useRef(true);
   const skipNextSave = useRef(false);
+  const didRunInitialPresetSync = useRef(false);
+
+  // Automatically sync user cards against updated built-in card presets on app startup.
+  useEffect(() => {
+    if (didRunInitialPresetSync.current) {
+      return;
+    }
+    didRunInitialPresetSync.current = true;
+    if (state.data.cards.length === 0) {
+      return;
+    }
+    const syncResult = syncAppDataWithPresets(state.data, CARD_PRESETS, {
+      now: new Date().toISOString(),
+    });
+    if (syncResult.data !== state.data) {
+      dispatch({ type: 'APPLY_PRESET_SYNC', payload: syncResult.data });
+    }
+    if (syncResult.changed) {
+      setLastPresetSyncResult(syncResult);
+    }
+  }, [state.data]);
 
   // Automatically mark overdue active vouchers as expired in state & localStorage.
   useEffect(() => {
@@ -819,6 +884,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         color: cardDraft.color.trim() || '#334155',
         archived: false,
         createdAt: now,
+        ...(cardDraft.presetId ? { presetId: cardDraft.presetId } : {}),
+        ...(cardDraft.dismissedPresetBenefitIds && cardDraft.dismissedPresetBenefitIds.length > 0
+          ? { dismissedPresetBenefitIds: [...cardDraft.dismissedPresetBenefitIds] }
+          : {}),
       };
       const benefits: Benefit[] = benefitDrafts.map((draft) => {
         const trimmedNotes = draft.notes?.trim();
@@ -831,6 +900,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           currency: draft.currency.trim().toUpperCase() || 'USD',
           frequency: draft.frequency,
           ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+          ...(draft.presetBenefitId ? { presetBenefitId: draft.presetBenefitId } : {}),
         };
       });
       dispatch({
@@ -883,6 +953,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       currency: benefitDraft.currency.trim().toUpperCase() || 'USD',
       frequency: benefitDraft.frequency,
       ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+      ...(benefitDraft.presetBenefitId ? { presetBenefitId: benefitDraft.presetBenefitId } : {}),
     };
     dispatch({
       type: 'ADD_BENEFIT',
@@ -929,11 +1000,33 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const clearAllData = useCallback(() => {
     skipNextSave.current = true;
     clearAppData();
+    setLastPresetSyncResult(null);
     dispatch({
       type: 'CLEAR_ALL_DATA',
       now: new Date().toISOString(),
     });
   }, []);
+
+  const dismissPresetSyncBanner = useCallback(() => {
+    setLastPresetSyncResult(null);
+  }, []);
+
+  const syncPresetBenefits = useCallback(
+    (options?: { resetDismissed?: boolean }): PresetSyncResult => {
+      const syncResult = syncAppDataWithPresets(state.data, CARD_PRESETS, {
+        now: new Date().toISOString(),
+        resetDismissed: options?.resetDismissed ?? false,
+      });
+      if (syncResult.data !== state.data) {
+        dispatch({ type: 'APPLY_PRESET_SYNC', payload: syncResult.data });
+      }
+      if (syncResult.changed) {
+        setLastPresetSyncResult(syncResult);
+      }
+      return syncResult;
+    },
+    [state.data],
+  );
 
   const isDemoDataLoaded = useMemo(
     () =>
@@ -948,6 +1041,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       loadStatus: state.loadStatus,
       storageError: state.storageError,
       isDemoDataLoaded,
+      lastPresetSyncResult,
+      dismissPresetSyncBanner,
+      syncPresetBenefits,
       redeemBenefitFull,
       redeemBenefitPartial,
       skipBenefit,
@@ -973,6 +1069,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       state.loadStatus,
       state.storageError,
       isDemoDataLoaded,
+      lastPresetSyncResult,
+      dismissPresetSyncBanner,
+      syncPresetBenefits,
       redeemBenefitFull,
       redeemBenefitPartial,
       skipBenefit,

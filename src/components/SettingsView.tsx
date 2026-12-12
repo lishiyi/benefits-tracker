@@ -99,7 +99,8 @@ function getSyncDirectionLabel(direction?: GistSyncConfig['lastSyncedDirection']
 }
 
 export function SettingsView() {
-  const { data, isDemoDataLoaded, replaceAppData, loadDemoData, clearAllData } = useAppStore();
+  const { data, isDemoDataLoaded, replaceAppData, loadDemoData, clearAllData, syncPresetBenefits } =
+    useAppStore();
   const currentSummary = useMemo(() => summarizeAppData(data), [data]);
 
   // --- GitHub Gist Sync state (strictly isolated from AppData) ---
@@ -122,6 +123,7 @@ export function SettingsView() {
 
   // --- PWA App Version & Auto-Update state ---
   const [updateState, setUpdateState] = useState<AppUpdateState>(getAppUpdateState);
+  const [presetSyncMessage, setPresetSyncMessage] = useState<string | null>(null);
   useEffect(() => {
     return subscribeAppUpdateState(setUpdateState);
   }, []);
@@ -747,7 +749,25 @@ export function SettingsView() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const res = syncPresetBenefits();
+                if (res.changed) {
+                  setPresetSyncMessage(
+                    `已同步 ${res.cardDetails.length} 张卡片（新增 ${res.totalAdded} · 更新 ${res.totalUpdated} · 移除 ${res.totalRemoved}）`,
+                  );
+                } else {
+                  setPresetSyncMessage('已添加的模板卡福利均为最新版本');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+            >
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              同步模板福利
+            </button>
+
             {updateState.status === 'ready' ? (
               <button
                 type="button"
@@ -797,6 +817,11 @@ export function SettingsView() {
           {updateState.status === 'ready' && updateState.remoteManifest && (
             <span className="font-medium text-sky-600 dark:text-sky-400">
               发现新版本 {updateState.remoteManifest.buildId}，增量资源已就绪
+            </span>
+          )}
+          {presetSyncMessage && (
+            <span className="font-medium text-emerald-600 dark:text-emerald-400">
+              {presetSyncMessage}
             </span>
           )}
         </div>

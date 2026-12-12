@@ -39,6 +39,10 @@ export interface Card {
   archived: boolean;
   /** ISO 8601 timestamp of card creation. */
   createdAt: string;
+  /** Optional built-in preset template ID linked to this card for automatic benefit sync. */
+  presetId?: string;
+  /** Optional list of preset benefit IDs explicitly unchecked or deleted by the user. */
+  dismissedPresetBenefitIds?: string[];
 }
 
 export interface Benefit {
@@ -50,6 +54,8 @@ export interface Benefit {
   currency: string;
   frequency: BenefitFrequency;
   notes?: string;
+  /** Optional preset benefit ID linking this benefit to its template definition. */
+  presetBenefitId?: string;
 }
 
 export interface BenefitRecord {

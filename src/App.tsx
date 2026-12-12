@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Sparkles, X } from 'lucide-react';
 import { AppShell, type NavTab } from './components/AppShell';
 import { CardsView } from './components/CardsView';
 import { DashboardView } from './components/DashboardView';
@@ -25,7 +25,7 @@ function loadInitialDarkMode(): boolean {
 }
 
 function CardPerkWorkspace() {
-  const { data } = useAppStore();
+  const { data, lastPresetSyncResult, dismissPresetSyncBanner } = useAppStore();
   const [activeTab, setActiveTab] = useState<NavTab>('radar');
   const [isDark, setIsDark] = useState<boolean>(loadInitialDarkMode);
   const [updateState, setUpdateState] = useState<AppUpdateState>(getAppUpdateState);
@@ -89,6 +89,41 @@ function CardPerkWorkspace() {
               aria-hidden="true"
             />
             {applyingUpdate ? '正在更新...' : '立即更新'}
+          </button>
+        </div>
+      )}
+
+      {lastPresetSyncResult && lastPresetSyncResult.changed && (
+        <div
+          role="status"
+          className="mb-4 flex items-start justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-xs text-emerald-900 shadow-2xs dark:border-emerald-900/70 dark:bg-emerald-950/45 dark:text-emerald-100"
+        >
+          <div className="flex items-start gap-2">
+            <Sparkles
+              className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+              aria-hidden="true"
+            />
+            <div className="space-y-0.5 leading-relaxed">
+              <p className="font-semibold">
+                已自动同步最新模板卡福利（新增 {lastPresetSyncResult.totalAdded} 项 · 更新{' '}
+                {lastPresetSyncResult.totalUpdated} 项 · 移除 {lastPresetSyncResult.totalRemoved} 项）
+              </p>
+              <p className="text-[11px] text-emerald-800/90 dark:text-emerald-200/90">
+                涉及卡片：
+                {lastPresetSyncResult.cardDetails
+                  .map((item) => item.cardName)
+                  .join('、')}
+                （已有核销记录与自定义福利均已保留）
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={dismissPresetSyncBanner}
+            aria-label="关闭同步提示"
+            className="rounded-lg p-1 text-emerald-700/80 transition-colors hover:bg-emerald-200/60 hover:text-emerald-950 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       )}

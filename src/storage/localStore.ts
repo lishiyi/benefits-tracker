@@ -77,6 +77,10 @@ function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === 'string';
 }
 
+function isOptionalStringArray(value: unknown): value is string[] | undefined {
+  return value === undefined || (Array.isArray(value) && value.every((item) => typeof item === 'string'));
+}
+
 function isValidCard(value: unknown): value is Card {
   if (!isPlainObject(value)) {
     return false;
@@ -90,7 +94,9 @@ function isValidCard(value: unknown): value is Card {
     typeof value.anniversaryDate === 'string' &&
     typeof value.color === 'string' &&
     typeof value.archived === 'boolean' &&
-    typeof value.createdAt === 'string'
+    typeof value.createdAt === 'string' &&
+    isOptionalString(value.presetId) &&
+    isOptionalStringArray(value.dismissedPresetBenefitIds)
   );
 }
 
@@ -107,7 +113,8 @@ function isValidBenefit(value: unknown): value is Benefit {
     typeof value.currency === 'string' &&
     typeof value.frequency === 'string' &&
     VALID_FREQUENCIES.has(value.frequency) &&
-    isOptionalString(value.notes)
+    isOptionalString(value.notes) &&
+    isOptionalString(value.presetBenefitId)
   );
 }
 

@@ -12,6 +12,8 @@ export interface BenefitPreset {
   currency: string;
   frequency: BenefitFrequency;
   notes?: string;
+  /** Former benefit titles used to match and upgrade existing user benefits in place. */
+  legacyTitles?: readonly string[];
 }
 
 export interface CardPreset {
@@ -24,6 +26,12 @@ export interface CardPreset {
   annualFee: number;
   color: string;
   benefits: readonly BenefitPreset[];
+  /** Former card names used to match existing cards added before rename. */
+  legacyNames?: readonly string[];
+  /** Preset benefit IDs retired from this card template and safe to auto-remove on sync. */
+  retiredBenefitIds?: readonly string[];
+  /** Legacy benefit titles retired from this card template and safe to auto-remove on sync. */
+  retiredBenefitTitles?: readonly string[];
 }
 
 export const CARD_PRESETS_DISCLAIMER =
@@ -87,6 +95,8 @@ export const CARD_PRESETS: readonly CardPreset[] = [
     tagline: '2026 改版顶级金属旅行卡 · 报销总额超 $2,500',
     annualFee: 895,
     color: '#64748b',
+    retiredBenefitIds: ['amex-plat-saks'],
+    retiredBenefitTitles: ['Saks Fifth Avenue 报销'],
     benefits: [
       {
         id: 'amex-plat-lodging',
@@ -96,6 +106,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
         currency: 'USD',
         frequency: 'semi-annual',
         notes: '上下半年各 $300（全年 $600），需通过 Amex Travel 预付',
+        legacyTitles: ['FHR / THC 精选酒店报销'],
       },
       {
         id: 'amex-plat-resy',
@@ -123,6 +134,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
         currency: 'USD',
         frequency: 'monthly',
         notes: '需提前 Enroll（全年 $300），支持 Disney+/Hulu/ESPN+/NYT/WSJ/YouTube 等',
+        legacyTitles: ['数字娱乐流媒体报销'],
       },
       {
         id: 'amex-plat-uber',
@@ -168,6 +180,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
         currency: 'USD',
         frequency: 'annual-calendar',
         notes: '按自然年重置，自动续费触发',
+        legacyTitles: ['CLEAR Plus 快速安检报销'],
       },
       {
         id: 'amex-plat-oura',
@@ -345,6 +358,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
         currency: 'USD',
         frequency: 'annual-calendar',
         notes: '按自然年重置',
+        legacyTitles: ['CLEAR Plus 快速安检报销'],
       },
     ],
   },
@@ -565,6 +579,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
         currency: 'USD',
         frequency: 'monthly',
         notes: '每月两张 $10 非餐厅订单券（全年 $240）',
+        legacyTitles: ['DoorDash 便利店/杂货抵扣'],
       },
       {
         id: 'csr-lyft',
@@ -655,6 +670,9 @@ export const CARD_PRESETS: readonly CardPreset[] = [
     tagline: '美联航顶级贵宾厅卡 · $920 年度合作伙伴报销',
     annualFee: 695,
     color: '#0369a1',
+    legacyNames: ['United Club Infinite'],
+    retiredBenefitIds: ['uc-ihg'],
+    retiredBenefitTitles: ['合作酒店年度报销'],
     benefits: [
       {
         id: 'uc-instacart',

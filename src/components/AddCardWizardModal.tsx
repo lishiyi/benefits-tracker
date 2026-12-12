@@ -186,6 +186,10 @@ export function AddCardWizardModal({
     const maxDay = getDaysInMonth(2024, presetMonth);
     const safeDay = Math.min(presetDay, maxDay);
 
+    const dismissedPresetBenefitIds = selectedPreset.benefits
+      .filter((b) => !selectedBenefitIds.has(b.id))
+      .map((b) => b.id);
+
     const cardDraft: CardDraft = {
       name: selectedPreset.name,
       issuer: selectedPreset.issuer,
@@ -193,6 +197,8 @@ export function AddCardWizardModal({
       annualFee: parsedFee,
       anniversaryDate: formatMonthDay(presetMonth, safeDay),
       color: presetColor,
+      presetId: selectedPreset.id,
+      ...(dismissedPresetBenefitIds.length > 0 ? { dismissedPresetBenefitIds } : {}),
     };
 
     const benefitDrafts: BenefitDraft[] = selectedPreset.benefits
@@ -204,6 +210,7 @@ export function AddCardWizardModal({
         currency: b.currency,
         frequency: b.frequency,
         notes: b.notes,
+        presetBenefitId: b.id,
       }));
 
     onCreateCard(cardDraft, benefitDrafts);

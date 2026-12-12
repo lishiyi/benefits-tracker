@@ -133,6 +133,10 @@ export function toCanonicalAppData(data: AppData): AppData {
     color: card.color,
     archived: card.archived,
     createdAt: card.createdAt,
+    ...(card.presetId !== undefined ? { presetId: card.presetId } : {}),
+    ...(card.dismissedPresetBenefitIds && card.dismissedPresetBenefitIds.length > 0
+      ? { dismissedPresetBenefitIds: [...card.dismissedPresetBenefitIds] }
+      : {}),
   }));
 
   const benefits: Benefit[] = data.benefits.map((benefit) => ({
@@ -144,6 +148,7 @@ export function toCanonicalAppData(data: AppData): AppData {
     currency: benefit.currency,
     frequency: benefit.frequency,
     ...(benefit.notes !== undefined ? { notes: benefit.notes } : {}),
+    ...(benefit.presetBenefitId !== undefined ? { presetBenefitId: benefit.presetBenefitId } : {}),
   }));
 
   const benefitRecords: Record<string, BenefitRecord> = {};
@@ -336,6 +341,18 @@ export function validateAppDataBackup(
       pushError(errors, `cards[${i}].createdAt 必须是合法的 ISO 时间字符串。`);
       continue;
     }
+    if (!isOptionalString(item.presetId)) {
+      pushError(errors, `cards[${i}].presetId 若存在必须是字符串。`);
+      continue;
+    }
+    if (
+      item.dismissedPresetBenefitIds !== undefined &&
+      (!Array.isArray(item.dismissedPresetBenefitIds) ||
+        !item.dismissedPresetBenefitIds.every((entry) => typeof entry === 'string'))
+    ) {
+      pushError(errors, `cards[${i}].dismissedPresetBenefitIds 若存在必须是字符串数组。`);
+      continue;
+    }
 
     cardIds.add(item.id);
     cards.push({
@@ -348,6 +365,10 @@ export function validateAppDataBackup(
       color: item.color,
       archived: item.archived,
       createdAt: item.createdAt,
+      ...(item.presetId !== undefined ? { presetId: item.presetId } : {}),
+      ...(item.dismissedPresetBenefitIds && item.dismissedPresetBenefitIds.length > 0
+        ? { dismissedPresetBenefitIds: [...item.dismissedPresetBenefitIds] }
+        : {}),
     });
   }
 
@@ -400,6 +421,10 @@ export function validateAppDataBackup(
       pushError(errors, `benefits[${i}].notes 若存在必须是字符串。`);
       continue;
     }
+    if (!isOptionalString(item.presetBenefitId)) {
+      pushError(errors, `benefits[${i}].presetBenefitId 若存在必须是字符串。`);
+      continue;
+    }
 
     benefitIds.add(item.id);
     benefits.push({
@@ -411,6 +436,7 @@ export function validateAppDataBackup(
       currency: item.currency,
       frequency: item.frequency as BenefitFrequency,
       ...(item.notes !== undefined ? { notes: item.notes } : {}),
+      ...(item.presetBenefitId !== undefined ? { presetBenefitId: item.presetBenefitId } : {}),
     });
   }
 
