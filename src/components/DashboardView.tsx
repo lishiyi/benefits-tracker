@@ -92,10 +92,6 @@ export function DashboardView() {
     data.benefits.length === 0 &&
     data.vouchers.length === 0;
 
-  const handleToggleOnlyAvailable = () => {
-    setStatusFilter((prev) => (prev === 'available' ? 'all' : 'available'));
-  };
-
   const handleRedeemFull = (item: BenefitRadarItem) => {
     redeemBenefitFull(item.benefit.id, item.cycle.cycleKey, item.benefit.amount);
   };
@@ -132,12 +128,7 @@ export function DashboardView() {
   if (isPortfolioEmpty) {
     return (
       <div className="space-y-6">
-        <KpiBar
-          kpi={snapshot.kpi}
-          currentYear={snapshot.currentYear}
-          onlyAvailableActive={statusFilter === 'available'}
-          onToggleOnlyAvailable={handleToggleOnlyAvailable}
-        />
+        <KpiBar kpi={snapshot.kpi} currentYear={snapshot.currentYear} />
 
         <section className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center dark:border-slate-700 dark:bg-slate-900">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
@@ -165,7 +156,7 @@ export function DashboardView() {
   }
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-3">
       {/* Demo Data Banner (Temporary helper for quick preview) */}
       {isDemoDataLoaded && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
@@ -189,12 +180,7 @@ export function DashboardView() {
       )}
 
       {/* KPI Summary Bar */}
-      <KpiBar
-        kpi={snapshot.kpi}
-        currentYear={snapshot.currentYear}
-        onlyAvailableActive={statusFilter === 'available'}
-        onToggleOnlyAvailable={handleToggleOnlyAvailable}
-      />
+      <KpiBar kpi={snapshot.kpi} currentYear={snapshot.currentYear} />
 
       {/* Lightweight Filter Bar */}
       <RadarFilterBar
@@ -207,7 +193,7 @@ export function DashboardView() {
 
       {/* Active Urgency Groups */}
       {statusFilter !== 'completed' && (
-        <div className="space-y-6">
+        <div className="space-y-4">
           {snapshot.totalActiveCount === 0 ? (
             <div className="rounded-2xl border border-slate-200 bg-white px-6 py-10 text-center dark:border-slate-800 dark:bg-slate-900">
               <CheckCircle2

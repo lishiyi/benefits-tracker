@@ -23,12 +23,29 @@ export function RadarFilterBar({
   onStatusChange,
 }: RadarFilterBarProps) {
   return (
-    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-      {/* Card Filter Pills */}
+    <div className="flex items-center justify-between gap-2">
+      {/* Mobile Card Select (< sm) */}
+      <div className="min-w-0 flex-1 sm:hidden">
+        <select
+          aria-label="按卡片筛选"
+          value={selectedCardId}
+          onChange={(e) => onCardChange(e.target.value)}
+          className="h-8 w-full min-w-[100px] max-w-[170px] truncate rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 shadow-2xs transition-colors focus:border-slate-400 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:focus:border-slate-500"
+        >
+          <option value="all">全部卡片</option>
+          {cards.map((card) => (
+            <option key={card.id} value={card.id}>
+              {card.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Desktop Card Filter Pills (sm+) */}
       <div
         role="group"
         aria-label="按卡片筛选"
-        className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+        className="hidden min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex"
       >
         <button
           type="button"
@@ -70,7 +87,7 @@ export function RadarFilterBar({
       <div
         role="group"
         aria-label="按状态筛选"
-        className="inline-flex shrink-0 self-start rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-900 sm:self-auto"
+        className="inline-flex shrink-0 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-900"
       >
         {STATUS_OPTIONS.map((option) => {
           const isActive = statusFilter === option.value;
@@ -79,7 +96,7 @@ export function RadarFilterBar({
               key={option.value}
               type="button"
               onClick={() => onStatusChange(option.value)}
-              className={`rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
+              className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors sm:px-3 ${
                 isActive
                   ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'

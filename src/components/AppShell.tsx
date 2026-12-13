@@ -37,9 +37,9 @@ export function AppShell({
 }: AppShellProps) {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Top Header (Sticky on all viewports; includes nav tabs on md+) */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90">
-        <div className="mx-auto flex h-14 max-w-4xl items-center justify-between gap-3 px-4 sm:px-6">
+      {/* Top Header (Sticky on md+ viewports; includes nav tabs on md+) */}
+      <header className="top-0 z-30 border-b border-slate-200/90 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90 md:sticky">
+        <div className="mx-auto flex h-11 max-w-4xl items-center justify-between gap-3 px-4 sm:px-6 md:h-14">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">
               <Radar className="h-4 w-4" aria-hidden="true" />
@@ -102,7 +102,7 @@ export function AppShell({
       </header>
 
       {/* Main Content Container */}
-      <main className="mx-auto max-w-4xl px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-5 sm:px-6 md:pb-12 md:pt-6">
+      <main className="mx-auto max-w-4xl px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-3 sm:px-6 md:pb-12 md:pt-6">
         {children}
       </main>
 
