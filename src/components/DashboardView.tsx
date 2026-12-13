@@ -165,7 +165,7 @@ export function DashboardView() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5">
       {/* Demo Data Banner (Temporary helper for quick preview) */}
       {isDemoDataLoaded && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">

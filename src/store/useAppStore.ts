@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from 'react';
 import { CARD_PRESETS } from '../data/cardPresets';
+import { resolveCardPresetsForDate } from '../data/rotatingCategories';
 import { createDemoAppData } from '../data/demoData';
 import {
   calculateDaysRemaining,
@@ -713,8 +714,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     if (state.data.cards.length === 0) {
       return;
     }
-    const syncResult = syncAppDataWithPresets(state.data, CARD_PRESETS, {
-      now: new Date().toISOString(),
+    const nowDate = new Date();
+    const resolvedPresets = resolveCardPresetsForDate(CARD_PRESETS, nowDate);
+    const syncResult = syncAppDataWithPresets(state.data, resolvedPresets, {
+      now: nowDate.toISOString(),
     });
     if (syncResult.data !== state.data) {
       dispatch({ type: 'APPLY_PRESET_SYNC', payload: syncResult.data });
@@ -1013,8 +1016,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const syncPresetBenefits = useCallback(
     (options?: { resetDismissed?: boolean }): PresetSyncResult => {
-      const syncResult = syncAppDataWithPresets(state.data, CARD_PRESETS, {
-        now: new Date().toISOString(),
+      const nowDate = new Date();
+      const resolvedPresets = resolveCardPresetsForDate(CARD_PRESETS, nowDate);
+      const syncResult = syncAppDataWithPresets(state.data, resolvedPresets, {
+        now: nowDate.toISOString(),
         resetDismissed: options?.resetDismissed ?? false,
       });
       if (syncResult.data !== state.data) {

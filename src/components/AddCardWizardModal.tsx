@@ -19,6 +19,7 @@ import {
   type PresetBankGroup,
   type PresetCategory,
 } from '../data/cardPresets';
+import { resolveCardPresetsForDate } from '../data/rotatingCategories';
 import { getDaysInMonth } from '../engine/cycleEngine';
 import type { BenefitDraft, CardDraft } from '../store/useAppStore';
 import { formatFrequencyLabel, formatMoney } from '../utils/formatters';
@@ -130,9 +131,14 @@ export function AddCardWizardModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, onClose]);
 
+  const resolvedPresets = useMemo(
+    () => (open ? resolveCardPresetsForDate(CARD_PRESETS, new Date()) : CARD_PRESETS),
+    [open],
+  );
+
   const filteredPresets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return CARD_PRESETS.filter((preset) => {
+    return resolvedPresets.filter((preset) => {
       if (bankFilter !== 'all' && preset.bankGroup !== bankFilter) {
         return false;
       }
@@ -147,7 +153,7 @@ export function AddCardWizardModal({
         preset.benefits.some((b) => b.title.toLowerCase().includes(q))
       );
     });
-  }, [searchQuery, bankFilter, categoryFilter]);
+  }, [resolvedPresets, searchQuery, bankFilter, categoryFilter]);
 
   if (!open) {
     return null;
