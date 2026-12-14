@@ -2,47 +2,39 @@ import {
   serializeAppDataForBackup,
   summarizeAppData,
   toCanonicalAppData,
-  validateAppDataBackup,
   type AppDataSummary,
 } from '../storage/backupValidator';
 import type { StorageLike } from '../storage/localStore';
 import type { AppData } from '../types/models';
+import {
+  SYNC_DATA_FILENAME,
+  evaluateSyncConflict,
+  getDefaultStorage,
+  validateRemoteSyncPayload,
+  type SyncActionDirection,
+  type SyncConflictEvaluation,
+  type SyncConflictReason,
+  type SyncDirection,
+} from './syncCommon';
+
+export { evaluateSyncConflict };
+export type { SyncConflictEvaluation, SyncConflictReason, SyncDirection };
 
 /**
  * Isolated localStorage key for GitHub Gist credentials & sync metadata.
  * Kept strictly separate from `cardperk:app-data` and NEVER included in JSON backups or Gist payloads.
  */
 export const GIST_CONFIG_STORAGE_KEY = 'cardperk:gist-sync-config';
-export const GIST_DATA_FILENAME = 'cardperk-data.json';
+export const GIST_DATA_FILENAME = SYNC_DATA_FILENAME;
 export const GIST_DESCRIPTION = 'CardPerk Personal Backup (Private)';
 
 const GITHUB_API_BASE = 'https://api.github.com';
-
-export type SyncDirection = 'pull' | 'push';
 
 export interface GistSyncConfig {
   token: string;
   gistId: string;
   lastSyncedAt?: string;
-  lastSyncedDirection?: 'pull' | 'push' | 'create';
-}
-
-export type SyncConflictReason =
-  | 'remote-newer'
-  | 'local-newer'
-  | 'diverged-same-timestamp'
-  | 'invalid-timestamp';
-
-export interface SyncConflictEvaluation {
-  direction: SyncDirection;
-  hasConflict: boolean;
-  /** True when both sides have identical timestamps and identical canonical content. */
-  inSync: boolean;
-  reason?: SyncConflictReason;
-  localSummary: AppDataSummary;
-  remoteSummary: AppDataSummary;
-  isLocalEmpty: boolean;
-  isRemoteEmpty: boolean;
+  lastSyncedDirection?: SyncActionDirection;
 }
 
 export interface RemoteGistFetchSuccess {
@@ -133,17 +125,6 @@ export interface GistFetchOptions {
   now?: string;
 }
 
-function getDefaultStorage(): StorageLike | null {
-  try {
-    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
-      return globalThis.localStorage;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 export function loadGistConfig(storage: StorageLike | null = getDefaultStorage()): GistSyncConfig {
   const empty: GistSyncConfig = { token: '', gistId: '' };
   if (!storage) {
@@ -204,125 +185,6 @@ export function clearGistConfig(storage: StorageLike | null = getDefaultStorage(
   } catch {
     return false;
   }
-}
-
-function isEmptyPortfolio(summary: AppDataSummary): boolean {
-  return (
-    summary.cardCount === 0 &&
-    summary.benefitCount === 0 &&
-    summary.benefitRecordCount === 0 &&
-    summary.voucherCount === 0
-  );
-}
-
-function serializeDataBodyWithoutTimestamp(data: AppData): string {
-  const canonical = toCanonicalAppData(data);
-  return JSON.stringify({
-    schemaVersion: canonical.schemaVersion,
-    cards: canonical.cards,
-    benefits: canonical.benefits,
-    benefitRecords: canonical.benefitRecords,
-    vouchers: canonical.vouchers,
-  });
-}
-
-/**
- * Pure conflict detection engine comparing local and remote `lastModified` timestamps
- * and canonical payloads before executing a Push or Pull.
- *
- * - On `push`: flags conflict if remote is strictly newer, timestamps match but content differs,
- *   or either timestamp is unparseable.
- * - On `pull`: flags conflict if local is strictly newer, timestamps match but content differs,
- *   or either timestamp is unparseable.
- */
-export function evaluateSyncConflict(
-  direction: SyncDirection,
-  localData: AppData,
-  remoteData: AppData,
-): SyncConflictEvaluation {
-  const localSummary = summarizeAppData(localData);
-  const remoteSummary = summarizeAppData(remoteData);
-  const isLocalEmpty = isEmptyPortfolio(localSummary);
-  const isRemoteEmpty = isEmptyPortfolio(remoteSummary);
-
-  const localMs = Date.parse(localData.lastModified);
-  const remoteMs = Date.parse(remoteData.lastModified);
-
-  if (Number.isNaN(localMs) || Number.isNaN(remoteMs)) {
-    return {
-      direction,
-      hasConflict: true,
-      inSync: false,
-      reason: 'invalid-timestamp',
-      localSummary,
-      remoteSummary,
-      isLocalEmpty,
-      isRemoteEmpty,
-    };
-  }
-
-  const sameBody =
-    serializeDataBodyWithoutTimestamp(localData) === serializeDataBodyWithoutTimestamp(remoteData);
-
-  if (localMs === remoteMs) {
-    if (sameBody) {
-      return {
-        direction,
-        hasConflict: false,
-        inSync: true,
-        localSummary,
-        remoteSummary,
-        isLocalEmpty,
-        isRemoteEmpty,
-      };
-    }
-    return {
-      direction,
-      hasConflict: true,
-      inSync: false,
-      reason: 'diverged-same-timestamp',
-      localSummary,
-      remoteSummary,
-      isLocalEmpty,
-      isRemoteEmpty,
-    };
-  }
-
-  if (direction === 'push' && remoteMs > localMs) {
-    return {
-      direction,
-      hasConflict: true,
-      inSync: false,
-      reason: 'remote-newer',
-      localSummary,
-      remoteSummary,
-      isLocalEmpty,
-      isRemoteEmpty,
-    };
-  }
-
-  if (direction === 'pull' && localMs > remoteMs) {
-    return {
-      direction,
-      hasConflict: true,
-      inSync: false,
-      reason: 'local-newer',
-      localSummary,
-      remoteSummary,
-      isLocalEmpty,
-      isRemoteEmpty,
-    };
-  }
-
-  return {
-    direction,
-    hasConflict: false,
-    inSync: false,
-    localSummary,
-    remoteSummary,
-    isLocalEmpty,
-    isRemoteEmpty,
-  };
 }
 
 function buildGithubHeaders(token: string, hasJsonBody: boolean): Record<string, string> {
@@ -498,11 +360,11 @@ export async function fetchRemoteGistData(
       rawContent = await rawResponse.text();
     }
 
-    const validation = validateAppDataBackup(rawContent);
+    const validation = validateRemoteSyncPayload(rawContent, GIST_DATA_FILENAME);
     if (!validation.ok) {
       return {
         ok: false,
-        error: `云端 ${GIST_DATA_FILENAME} 校验失败：${validation.errors[0] ?? '数据格式无效'}`,
+        error: validation.error,
       };
     }
 

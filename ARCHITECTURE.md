@@ -23,16 +23,19 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 | src/engine/            |  | src/store/          |  | src/storage/            |
 |   cycleEngine.ts       |  |   useAppStore.ts    |  |   backupValidator.ts    |
 |   dashboardEngine.ts   |  | src/storage/        |  |   localStore.ts         |
-|   cardRoiEngine.ts     |  |   localStore.ts     |  | src/sync/gistSync.ts    |
-|   voucherEngine.ts     |  |                     |  |   - Private Gist API    |
-|                        |  |                     |  |   - Conflict evaluation |
+|   cardRoiEngine.ts     |  |   localStore.ts     |  | src/sync/               |
+|   voucherEngine.ts     |  |                     |  |   syncCommon.ts         |
+|                        |  |                     |  |   googleDriveSync.ts    |
+|                        |  |                     |  |   gistSync.ts           |
 +-----------+------------+  +----------+----------+  +------------+------------+
             |                          |                          |
             |                          v                          v
             |               +---------------------+  +-------------------------+
-            |               | Browser localStorage|  | Isolated Sync Config    |
-            |               | cardperk:app-data   |  | cardperk:gist-sync-     |
-            |               +---------------------+  |   config (never synced) |
+            |               | Browser localStorage|  | Isolated Sync Metadata  |
+            |               | cardperk:app-data   |  | cardperk:gdrive-sync-   |
+            |               +---------------------+  |   config (no token!)    |
+            |                                        | cardperk:gist-sync-     |
+            |                                        |   config (never synced) |
             |                                        +-------------------------+
             v
   +---------------------+
@@ -54,7 +57,9 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 - **`src/storage/localStore.ts`**: Defensive `localStorage` persistence wrapper with empty-state initialization, runtime structural validation/sanitization, and sequential version migration hooks.
 - **`src/storage/backupValidator.ts`**: Strict Schema validator (`validateAppDataBackup`), canonical credential-free backup serializer (`serializeAppDataForBackup`), dated filename generator (`buildBackupFilename`), and entity count summarizer (`summarizeAppData`) used before JSON import and Gist pull.
 - **`src/storage/*.test.ts`**: Unit tests verifying read/write roundtrips, corruption recovery, schema migrations, strict JSON validation error reporting, and credential isolation.
-- **`src/sync/gistSync.ts` & `src/sync/gistSync.test.ts`**: GitHub Private Gist bidirectional sync client (`createPrivateGist`, `fetchRemoteGistData`, `updateRemoteGistData`, `pullFromGist`, `pushToGist`), isolated credential persistence (`cardperk:gist-sync-config`), and deterministic conflict evaluator (`evaluateSyncConflict`) with mocked-`fetch` unit tests.
+- **`src/sync/syncCommon.ts`**: Provider-agnostic sync helpers shared by Google Drive and GitHub Gist: `SYNC_DATA_FILENAME` (`cardperk-data.json`), deterministic 64-bit content hashing (`computeAppDataContentHash`), side-by-side summary comparison (`buildSyncSummaryComparison`), remote backup validation wrapper (`validateRemoteSyncPayload`), and deterministic conflict evaluator (`evaluateSyncConflict`).
+- **`src/sync/googleDriveSync.ts` & `src/sync/googleDriveSync.test.ts`**: Pure-frontend Google Drive `appDataFolder` sync client using on-demand Google Identity Services (GIS) Token Model (`drive.appdata` minimal scope), strictly in-memory OAuth `access_token` storage with 60s expiry guard, isolated non-sensitive metadata persistence (`cardperk:gdrive-sync-config`), Drive REST API v3 multipart create / media PATCH / 404 recovery / 401 expiry handling, reactive runtime state for debounced auto-sync in `App.tsx`, and mocked-`fetch` unit tests.
+- **`src/sync/gistSync.ts` & `src/sync/gistSync.test.ts`**: GitHub Private Gist bidirectional sync client (`createPrivateGist`, `fetchRemoteGistData`, `updateRemoteGistData`, `pullFromGist`, `pushToGist`) and isolated credential persistence (`cardperk:gist-sync-config`), delegating conflict evaluation and payload validation to `syncCommon.ts`, with mocked-`fetch` unit tests.
 - **`src/store/useAppStore.ts` & `src/store/useAppStore.test.ts`**: React Context + `useReducer` global state store synchronized with `localStore`, automatically updating `lastModified` on user mutations, passively transitioning overdue vouchers to `expired` without timestamp drift, and exposing redemption, skip/restore, Card/Benefit/Voucher CRUD, full `AppData` replacement, and synthetic demo data actions.
 - **`src/data/cardPresets.ts`**: Pure data catalog of 2026 mainstream credit card templates across Amex, Chase, Citi, and Capital One (including Discover) (`CARD_PRESETS`, `CARD_COLOR_SWATCHES`, `PRESET_BANK_LABELS`, `PRESET_CATEGORY_LABELS`, `CARD_PRESETS_DISCLAIMER`) for one-click wizard import.
 - **`src/data/rotatingCategories.ts` & `src/data/rotatingCategories.test.ts`**: Pure quarterly 5% rotating cash-back calendar registry (`ROTATING_CATEGORY_CALENDARS`) and date-aware preset resolver (`resolveCardPresetsForDate`, `resolveRotatingBenefitPreset`, `getQuarterKey`, `getNextQuarterKey`) that injects the active quarter's (and announced upcoming quarter's) categories into Chase Freedom Flex and Discover it Cash Back templates for both `AddCardWizardModal` and automatic `presetSyncEngine` updates.
@@ -165,19 +170,25 @@ Indexed in `AppData.benefitRecords` using `makeBenefitRecordKey(benefitId, cycle
   - `warning`: `8 <= daysRemaining <= 30`
   - `normal`: `daysRemaining > 30`
 
-## 5. Local Backup & GitHub Private Gist Sync
+## 5. Local Backup & Multi-Provider Cloud Sync
 
-- **Strict Import Validation (`src/storage/backupValidator.ts`)**: Before restoring local JSON backups (uploaded file or pasted text) or applying pulled Gist data, `validateAppDataBackup()` validates JSON syntax, `schemaVersion` bounds/migrations, ISO timestamps, duplicate IDs, calendar date validity (`MM-DD` / `YYYY-MM-DD`), enum membership, and `benefit.cardId` referential integrity. Invalid payloads are rejected with actionable error messages without modifying local state.
-- **Credential Isolation**: GitHub Personal Access Token (`gist` scope only) and `Gist ID` live exclusively under `localStorage["cardperk:gist-sync-config"]`. `serializeAppDataForBackup()` whitelists canonical `AppData` fields so sync credentials can never leak into downloaded JSON backups or uploaded `cardperk-data.json` files.
-- **Bidirectional Conflict Protection (`src/sync/gistSync.ts`)**:
+- **Strict Import Validation (`src/storage/backupValidator.ts` & `src/sync/syncCommon.ts`)**: Before restoring local JSON backups (uploaded file or pasted text) or applying pulled cloud data, `validateAppDataBackup()` validates JSON syntax, `schemaVersion` bounds/migrations, ISO timestamps, duplicate IDs, calendar date validity (`MM-DD` / `YYYY-MM-DD`), enum membership, and `benefit.cardId` referential integrity. Invalid payloads are rejected with actionable error messages without modifying local state.
+- **Google Drive AppData Sync (`src/sync/googleDriveSync.ts`)**:
+  - **On-Demand GIS OAuth**: Dynamically injects `https://accounts.google.com/gsi/client` only when the user connects, requesting only the minimal `https://www.googleapis.com/auth/drive.appdata` scope. Client ID resolves in priority order: user-provided `customClientId` > `import.meta.env.VITE_GOOGLE_CLIENT_ID`.
+  - **In-Memory Token Isolation**: Google OAuth `access_token` is held exclusively in module memory (invalidated automatically when `<60s` remain or on `401` / disconnect) and is never persisted to `localStorage`, `sessionStorage`, `AppData`, JSON exports, or cloud payloads. Non-sensitive metadata (`fileId`, `autoSync`, `lastSyncedAt`, `lastSyncedHash`, `customClientId`) lives in `localStorage["cardperk:gdrive-sync-config"]`.
+  - **Drive API v3 Operations**: Queries `spaces=appDataFolder` for `cardperk-data.json`, downloads with `?alt=media`, creates via `uploadType=multipart` (`parents: ['appDataFolder']`), and updates via `PATCH ?uploadType=media` with automatic `404` stale-`fileId` recovery.
+  - **Optional Debounced Auto-Upload (`src/App.tsx`)**: When enabled and holding a valid in-memory token, local `AppData` changes trigger a 2.5s debounced `pushToGoogleDrive`; conflicts or `401` expiry silently pause auto-sync and surface status in `SettingsView`.
+- **GitHub Private Gist Sync (`src/sync/gistSync.ts`)**:
+  - **Credential Isolation**: GitHub Personal Access Token (`gist` scope only) and `Gist ID` live exclusively under `localStorage["cardperk:gist-sync-config"]`. `serializeAppDataForBackup()` whitelists canonical `AppData` fields so sync credentials can never leak into downloaded JSON backups or uploaded `cardperk-data.json` files.
   - **Create Private Gist**: `POST /gists` with `public: false` and `cardperk-data.json`.
+- **Shared Bidirectional Conflict Protection (`src/sync/syncCommon.ts` & `SyncConflictModal.tsx`)**:
   - **Pull & Push Pre-flight**: `evaluateSyncConflict()` compares local and remote `lastModified` timestamps and canonical content before any overwrite:
-    - Pushing when remote is newer (`remote-newer`), pulling when local is newer (`local-newer`), matching timestamps with different payloads (`diverged-same-timestamp`), or unparseable timestamps (`invalid-timestamp`) pause the sync and surface `SyncConflictModal` with side-by-side summaries.
+    - Pushing when remote is newer (`remote-newer`), pulling when local is newer (`local-newer`), matching timestamps with different payloads (`diverged-same-timestamp`), or unparseable timestamps (`invalid-timestamp`) pause the sync and surface `SyncConflictModal` (tagged with the active provider label) with side-by-side summaries.
     - Overwrites happen only after the user explicitly chooses "使用云端覆盖本地" or "用本地强制覆盖云端".
 
 ## 6. Deployment & Caching Architecture
 
-- **GitHub Pages CI/CD**: `.github/workflows/deploy.yml` runs `npm run typecheck && npm run test && npm run build` on both `pull_request` and `push` to `main`, and uploads/deploys `./dist` via `actions/upload-pages-artifact` and `actions/deploy-pages` only on `main`.
+- **GitHub Pages CI/CD**: `.github/workflows/deploy.yml` passes `VITE_GOOGLE_CLIENT_ID` from repository variables (`vars.VITE_GOOGLE_CLIENT_ID`) into `npm run typecheck && npm run test && npm run build` on both `pull_request` and `push` to `main`, and uploads/deploys `./dist` via `actions/upload-pages-artifact` and `actions/deploy-pages` only on `main`.
 - **PWA & Incremental Updates**:
   - `vite.config.ts` supports dynamic `VITE_BASE_PATH` (default `./`), integrates `vite-plugin-pwa` (`display: 'standalone'`, 180×180 `apple-touch-icon.png` for iOS Home Screen, 192×192 `pwa-192x192.png`, and SVG icons in `public/assets/`), splits `vendor-react` and `vendor-icons` chunks, and emits `dist/version.json` with `buildId`, `builtAt`, and per-file SHA-256 `assetHashes`.
   - `public/sw.js` separates `cardperk-shell-v1` (Network-First), `cardperk-chunks-v1` (Cache-First forever), and `cardperk-media-v1` (Cache-First with `SYNC_DELTA` hash diffing), and never caches `version.json`.

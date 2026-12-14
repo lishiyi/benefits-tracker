@@ -15,8 +15,11 @@ import {
   FileJson,
   HelpCircle,
   Loader2,
+  LogIn,
+  LogOut,
   PlusCircle,
   RefreshCw,
+  Settings2,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -47,8 +50,31 @@ import {
   pushToGist,
   saveGistConfig,
   type GistSyncConfig,
-  type SyncConflictEvaluation,
 } from '../sync/gistSync';
+import {
+  GOOGLE_DRIVE_CONFIG_STORAGE_KEY,
+  GOOGLE_DRIVE_DATA_FILENAME,
+  getEnvGoogleClientId,
+  getGoogleAccessToken,
+  getGoogleDriveRuntimeSnapshot,
+  isGoogleTokenValid,
+  loadGoogleDriveConfig,
+  pullFromGoogleDrive,
+  pushToGoogleDrive,
+  requestGoogleAccessToken,
+  resetGoogleAutoSyncState,
+  resolveGoogleClientId,
+  revokeGoogleAccessToken,
+  saveGoogleDriveConfig,
+  subscribeGoogleDriveRuntime,
+  type GoogleDriveRuntimeSnapshot,
+  type GoogleDriveSyncConfig,
+} from '../sync/googleDriveSync';
+import {
+  computeAppDataContentHash,
+  type SyncActionDirection,
+  type SyncConflictEvaluation,
+} from '../sync/syncCommon';
 import { CURRENT_SCHEMA_VERSION, type AppData } from '../types/models';
 import { formatTimestamp } from '../utils/formatters';
 import { BackupImportModal } from './BackupImportModal';
@@ -62,15 +88,32 @@ interface PendingImportState {
   migrated: boolean;
 }
 
+type SyncProviderTab = 'gdrive' | 'gist';
+
 interface PendingConflictState {
+  provider: SyncProviderTab;
   conflict: SyncConflictEvaluation;
   remoteData: AppData;
+  fileId?: string;
   htmlUrl?: string;
 }
 
 interface StatusBanner {
   tone: 'success' | 'info' | 'error';
   message: string;
+}
+
+function getInitialSyncProvider(
+  gist: GistSyncConfig,
+  gdrive: GoogleDriveSyncConfig,
+): SyncProviderTab {
+  const hasGistConfigured = gist.token.trim().length > 0 || gist.gistId.trim().length > 0;
+  const hasGdriveActivity =
+    isGoogleTokenValid() || gdrive.fileId.trim().length > 0 || Boolean(gdrive.lastSyncedAt);
+  if (hasGistConfigured && !hasGdriveActivity) {
+    return 'gist';
+  }
+  return 'gdrive';
 }
 
 function triggerJsonDownload(filename: string, content: string): void {
@@ -85,14 +128,17 @@ function triggerJsonDownload(filename: string, content: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function getSyncDirectionLabel(direction?: GistSyncConfig['lastSyncedDirection']): string {
+function getSyncDirectionLabel(
+  direction?: SyncActionDirection,
+  provider: SyncProviderTab = 'gist',
+): string {
   switch (direction) {
     case 'pull':
       return '云端拉取';
     case 'push':
-      return '本地推送';
+      return provider === 'gdrive' ? '云端上传' : '本地推送';
     case 'create':
-      return '创建私有 Gist';
+      return provider === 'gdrive' ? '首次上传' : '创建私有 Gist';
     default:
       return '同步';
   }
@@ -103,13 +149,41 @@ export function SettingsView() {
     useAppStore();
   const currentSummary = useMemo(() => summarizeAppData(data), [data]);
 
-  // --- GitHub Gist Sync state (strictly isolated from AppData) ---
+  // --- Cloud Sync provider state (strictly isolated from AppData) ---
   const [gistConfig, setGistConfig] = useState<GistSyncConfig>(() => loadGistConfig());
+  const [gdriveConfig, setGdriveConfig] = useState<GoogleDriveSyncConfig>(() =>
+    loadGoogleDriveConfig(),
+  );
+  const [gdriveRuntime, setGdriveRuntime] = useState<GoogleDriveRuntimeSnapshot>(() =>
+    getGoogleDriveRuntimeSnapshot(),
+  );
+  const [activeProvider, setActiveProvider] = useState<SyncProviderTab>(() =>
+    getInitialSyncProvider(loadGistConfig(), loadGoogleDriveConfig()),
+  );
+
+  // Google Drive UI state
+  const envGoogleClientId = useMemo(() => getEnvGoogleClientId(), []);
+  const [showGdriveAdvanced, setShowGdriveAdvanced] = useState<boolean>(
+    () => !getEnvGoogleClientId(),
+  );
+  const [gdriveBusy, setGdriveBusy] = useState<'connect' | 'pull' | 'push' | 'disconnect' | null>(
+    null,
+  );
+  const [gdriveBanner, setGdriveBanner] = useState<StatusBanner | null>(null);
+
+  // GitHub Gist UI state
   const [showToken, setShowToken] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [syncBusy, setSyncBusy] = useState<'create' | 'pull' | 'push' | 'resolve' | null>(null);
   const [syncBanner, setSyncBanner] = useState<StatusBanner | null>(null);
   const [pendingConflict, setPendingConflict] = useState<PendingConflictState | null>(null);
+
+  useEffect(() => {
+    return subscribeGoogleDriveRuntime((snapshot) => {
+      setGdriveRuntime(snapshot);
+      setGdriveConfig(loadGoogleDriveConfig());
+    });
+  }, []);
 
   // --- Local JSON Backup & Restore state ---
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -193,6 +267,7 @@ export function SettingsView() {
     }
     if (result.status === 'conflict') {
       setPendingConflict({
+        provider: 'gist',
         conflict: result.conflict,
         remoteData: result.remoteData,
         htmlUrl: result.htmlUrl,
@@ -227,6 +302,7 @@ export function SettingsView() {
     }
     if (result.status === 'conflict') {
       setPendingConflict({
+        provider: 'gist',
         conflict: result.conflict,
         remoteData: result.remoteData,
         htmlUrl: result.htmlUrl,
@@ -248,11 +324,177 @@ export function SettingsView() {
     });
   };
 
+  // --- Google Drive AppData Sync handlers ---
+  const effectiveGoogleClientId = resolveGoogleClientId(gdriveConfig, envGoogleClientId);
+
+  const persistGdriveConfig = (next: GoogleDriveSyncConfig) => {
+    setGdriveConfig(next);
+    saveGoogleDriveConfig(next);
+  };
+
+  const handleCustomClientIdChange = (value: string) => {
+    const next: GoogleDriveSyncConfig = { ...gdriveConfig, customClientId: value };
+    setGdriveConfig(next);
+    saveGoogleDriveConfig(next);
+    if (gdriveBanner) setGdriveBanner(null);
+  };
+
+  const handleToggleAutoSync = () => {
+    const nextAutoSync = !gdriveConfig.autoSync;
+    persistGdriveConfig({ ...gdriveConfig, autoSync: nextAutoSync });
+    resetGoogleAutoSyncState();
+    setGdriveBanner({
+      tone: 'info',
+      message: nextAutoSync
+        ? '已开启数据变更后自动上传（防抖 2.5 秒，仅在已连接状态下生效）。'
+        : '已关闭自动上传，之后需手动点击「上传到云端」。',
+    });
+  };
+
+  const handleGoogleConnect = async () => {
+    if (!effectiveGoogleClientId) {
+      setShowGdriveAdvanced(true);
+      setGdriveBanner({
+        tone: 'error',
+        message:
+          '尚未配置 Google OAuth Client ID，请先在下方填写你的 Web Client ID（或在构建环境变量中配置 VITE_GOOGLE_CLIENT_ID）。',
+      });
+      return;
+    }
+
+    setGdriveBusy('connect');
+    setGdriveBanner(null);
+    const result = await requestGoogleAccessToken(effectiveGoogleClientId, { prompt: 'consent' });
+    setGdriveBusy(null);
+
+    if (!result.ok) {
+      setGdriveBanner({ tone: 'error', message: result.error });
+      return;
+    }
+
+    setGdriveBanner({
+      tone: 'success',
+      message: '已连接 Google 账号（仅授权隐藏的 appDataFolder 空间，令牌仅暂存于内存中）。',
+    });
+  };
+
+  const handleGoogleDisconnect = async () => {
+    setGdriveBusy('disconnect');
+    setGdriveBanner(null);
+    await revokeGoogleAccessToken();
+    setGdriveBusy(null);
+    setGdriveBanner({
+      tone: 'info',
+      message: '已断开 Google 连接并清除内存中的访问令牌（云端文件与本地数据不受影响）。',
+    });
+  };
+
+  const handleGooglePush = async () => {
+    const token = getGoogleAccessToken();
+    if (!token) {
+      setGdriveBanner({
+        tone: 'error',
+        message: 'Google 授权已过期或未连接，请先点击「连接 Google 账号」。',
+      });
+      return;
+    }
+
+    setGdriveBusy('push');
+    setGdriveBanner(null);
+    const result = await pushToGoogleDrive(token, gdriveConfig, data);
+    setGdriveBusy(null);
+
+    if (result.status === 'auth-expired' || result.status === 'error') {
+      setGdriveBanner({ tone: 'error', message: result.error });
+      return;
+    }
+
+    if (result.status === 'conflict') {
+      setPendingConflict({
+        provider: 'gdrive',
+        conflict: result.conflict,
+        remoteData: result.remoteData,
+        fileId: result.fileId,
+      });
+      return;
+    }
+
+    resetGoogleAutoSyncState();
+    setGdriveBanner({
+      tone: result.status === 'in-sync' ? 'info' : 'success',
+      message:
+        result.status === 'in-sync'
+          ? '本地与 Google Drive 云端数据已完全一致，无需上传。'
+          : result.created
+            ? `已首次在 Google Drive 应用专属空间创建 ${GOOGLE_DRIVE_DATA_FILENAME} 并上传（${result.summary.cardCount} 张卡、${result.summary.benefitCount} 条福利、${result.summary.voucherCount} 张卡券）。`
+            : `已安全上传至 Google Drive（${result.summary.cardCount} 张卡、${result.summary.benefitCount} 条福利、${result.summary.voucherCount} 张卡券）。`,
+    });
+  };
+
+  const handleGooglePull = async () => {
+    const token = getGoogleAccessToken();
+    if (!token) {
+      setGdriveBanner({
+        tone: 'error',
+        message: 'Google 授权已过期或未连接，请先点击「连接 Google 账号」。',
+      });
+      return;
+    }
+
+    setGdriveBusy('pull');
+    setGdriveBanner(null);
+    const result = await pullFromGoogleDrive(token, gdriveConfig, data);
+    setGdriveBusy(null);
+
+    if (result.status === 'auth-expired' || result.status === 'error') {
+      setGdriveBanner({ tone: 'error', message: result.error });
+      return;
+    }
+
+    if (result.status === 'conflict') {
+      setPendingConflict({
+        provider: 'gdrive',
+        conflict: result.conflict,
+        remoteData: result.remoteData,
+        fileId: result.fileId,
+      });
+      return;
+    }
+
+    replaceAppData(result.data);
+    resetGoogleAutoSyncState();
+    setGdriveBanner({
+      tone: result.status === 'in-sync' ? 'info' : 'success',
+      message:
+        result.status === 'in-sync'
+          ? '本地与 Google Drive 云端数据已完全一致，无需更新。'
+          : `已从 Google Drive 拉取最新数据（${result.summary.cardCount} 张卡、${result.summary.benefitCount} 条福利、${result.summary.voucherCount} 张卡券）。`,
+    });
+  };
+
   const handleResolveUseRemote = () => {
     if (!pendingConflict) return;
     const syncedAt = new Date().toISOString();
     const remoteSummary = summarizeAppData(pendingConflict.remoteData);
     replaceAppData(pendingConflict.remoteData);
+
+    if (pendingConflict.provider === 'gdrive') {
+      persistGdriveConfig({
+        ...gdriveConfig,
+        ...(pendingConflict.fileId ? { fileId: pendingConflict.fileId } : {}),
+        lastSyncedAt: syncedAt,
+        lastSyncedDirection: 'pull',
+        lastSyncedHash: computeAppDataContentHash(pendingConflict.remoteData),
+      });
+      resetGoogleAutoSyncState();
+      setPendingConflict(null);
+      setGdriveBanner({
+        tone: 'success',
+        message: `已使用 Google Drive 云端数据覆盖本地（${remoteSummary.cardCount} 张卡、${remoteSummary.benefitCount} 条福利、${remoteSummary.voucherCount} 张卡券）。`,
+      });
+      return;
+    }
+
     persistGistConfig({
       ...gistConfig,
       lastSyncedAt: syncedAt,
@@ -267,6 +509,46 @@ export function SettingsView() {
 
   const handleResolveForcePushLocal = async () => {
     if (!pendingConflict) return;
+
+    if (pendingConflict.provider === 'gdrive') {
+      const token = getGoogleAccessToken();
+      if (!token) {
+        setPendingConflict(null);
+        setGdriveBanner({
+          tone: 'error',
+          message: 'Google 授权已过期，请重新连接 Google 账号后再试。',
+        });
+        return;
+      }
+
+      setSyncBusy('resolve');
+      const result = await pushToGoogleDrive(
+        token,
+        {
+          ...gdriveConfig,
+          ...(pendingConflict.fileId ? { fileId: pendingConflict.fileId } : {}),
+        },
+        data,
+        { force: true },
+      );
+      setSyncBusy(null);
+
+      if (result.status === 'auth-expired' || result.status === 'error') {
+        setPendingConflict(null);
+        setGdriveBanner({ tone: 'error', message: result.error });
+        return;
+      }
+      if (result.status === 'pushed' || result.status === 'in-sync') {
+        resetGoogleAutoSyncState();
+        setPendingConflict(null);
+        setGdriveBanner({
+          tone: 'success',
+          message: `已使用本地数据强制覆盖 Google Drive 云端备份（${result.summary.cardCount} 张卡、${result.summary.benefitCount} 条福利、${result.summary.voucherCount} 张卡券）。`,
+        });
+      }
+      return;
+    }
+
     setSyncBusy('resolve');
     const result = await pushToGist(gistConfig, data, { force: true });
     setSyncBusy(null);
@@ -398,233 +680,520 @@ export function SettingsView() {
         </div>
       </section>
 
-      {/* Section 1: GitHub Private Gist Bidirectional Sync */}
+      {/* Section 1: Cloud Sync (Google Drive AppData & GitHub Private Gist) */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
               <Cloud className="h-4.5 w-4.5" aria-hidden="true" />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white sm:text-base">
-                GitHub Private Gist 双向同步
+                云端同步
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                通过私有 Gist（{GIST_DATA_FILENAME}）在多设备间安全同步，推送/拉取前自动防冲突检测
+                支持 Google Drive 私有应用空间与 GitHub Private Gist 双向同步，内置防冲突检测
               </p>
             </div>
           </div>
 
-          {gistConfig.lastSyncedAt && (
-            <span className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-              上次{getSyncDirectionLabel(gistConfig.lastSyncedDirection)}：
-              {formatTimestamp(gistConfig.lastSyncedAt)}
-            </span>
-          )}
-        </div>
-
-        {/* Credential isolation security note */}
-        <div className="mt-4 flex items-start gap-2 rounded-xl border border-slate-200/90 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-          <p className="leading-relaxed">
-            Token 与 Gist ID 独立保存在本机浏览器的{' '}
-            <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-700">
-              {GIST_CONFIG_STORAGE_KEY}
-            </code>{' '}
-            中，<strong>绝不包含</strong>在导出的 JSON 备份或上传至 Gist 的数据文件里。
-          </p>
-        </div>
-
-        {/* Form Fields */}
-        <div className="mt-4 space-y-3.5">
-          <div>
-            <label
-              htmlFor="gist-token-input"
-              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+          {/* Segmented Provider Switcher */}
+          <div
+            role="tablist"
+            aria-label="选择云端同步提供方"
+            className="grid w-full grid-cols-2 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-slate-700 dark:bg-slate-800/80 sm:w-auto sm:shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeProvider === 'gdrive'}
+              onClick={() => setActiveProvider('gdrive')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                activeProvider === 'gdrive'
+                  ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-900 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
             >
-              GitHub Personal Access Token（仅需 <code className="font-mono">gist</code> 权限）
-            </label>
-            <div className="relative mt-1">
-              <input
-                id="gist-token-input"
-                type={showToken ? 'text' : 'password'}
-                autoComplete="off"
-                spellCheck={false}
-                value={gistConfig.token}
-                onChange={(e) => handleTokenChange(e.target.value)}
-                placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
-                className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-3 pr-10 font-mono text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+              Google Drive
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeProvider === 'gist'}
+              onClick={() => setActiveProvider('gist')}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+                activeProvider === 'gist'
+                  ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-900 dark:text-white'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              GitHub Gist
+            </button>
+          </div>
+        </div>
+
+        {activeProvider === 'gdrive' ? (
+          <div className="mt-4 space-y-4">
+            {/* Privacy & AppData isolation note */}
+            <div className="flex items-start gap-2 rounded-xl border border-slate-200/90 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
+              <ShieldCheck
+                className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                aria-hidden="true"
               />
+              <p className="leading-relaxed">
+                数据仅保存在你个人 Google Drive 的隐藏应用专属空间（
+                <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-700">
+                  appDataFolder
+                </code>
+                ），应用<strong>无法访问</strong>你的其他网盘文件。OAuth 访问令牌仅保存在当前页面内存中，绝不写入{' '}
+                <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-700">
+                  {GOOGLE_DRIVE_CONFIG_STORAGE_KEY}
+                </code>{' '}
+                或导出文件。
+              </p>
+            </div>
+
+            {/* Connection Status Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-800/40">
+              <div className="flex items-center gap-2 text-xs">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    gdriveRuntime.connected
+                      ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.2)]'
+                      : 'bg-slate-300 dark:bg-slate-600'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {gdriveRuntime.connected ? '已连接 Google 账号' : '未连接 Google 账号'}
+                </span>
+              </div>
+
+              {gdriveConfig.lastSyncedAt ? (
+                <span className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                  上次{getSyncDirectionLabel(gdriveConfig.lastSyncedDirection, 'gdrive')}：
+                  {formatTimestamp(gdriveConfig.lastSyncedAt)}
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-400 dark:text-slate-500">尚未同步</span>
+              )}
+            </div>
+
+            {/* Auth / Sync Controls */}
+            {!gdriveRuntime.connected ? (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={gdriveBusy !== null || syncBusy !== null}
+                  onClick={() => void handleGoogleConnect()}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:w-auto sm:text-sm"
+                >
+                  {gdriveBusy === 'connect' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <LogIn className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  {gdriveBusy === 'connect' ? '正在授权...' : '连接 Google 账号'}
+                </button>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  刷新页面后需重新点击授权以获取短期内存令牌
+                </span>
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={gdriveBusy !== null || syncBusy !== null}
+                    onClick={() => void handleGooglePush()}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:flex-none sm:text-sm"
+                  >
+                    {gdriveBusy === 'push' ? (
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <CloudUpload className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    上传到云端
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={gdriveBusy !== null || syncBusy !== null}
+                    onClick={() => void handleGooglePull()}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 sm:flex-none sm:text-sm"
+                  >
+                    {gdriveBusy === 'pull' ? (
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <CloudDownload className="h-4 w-4" aria-hidden="true" />
+                    )}
+                    从云端拉取
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={gdriveBusy !== null || syncBusy !== null}
+                    onClick={() => void handleGoogleDisconnect()}
+                    className="inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 disabled:opacity-45 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 sm:ml-auto"
+                  >
+                    {gdriveBusy === 'disconnect' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    断开连接
+                  </button>
+                </div>
+
+                {/* Auto-Sync Toggle */}
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5 dark:border-slate-800 dark:bg-slate-950/50">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-slate-900 dark:text-white">
+                      数据变更后自动上传（防抖）
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      编辑卡片、福利或卡券 2.5 秒后自动推送；遇冲突或授权失效时静默暂停
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={gdriveConfig.autoSync}
+                    aria-label="数据变更后自动上传（防抖）"
+                    onClick={handleToggleAutoSync}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+                      gdriveConfig.autoSync
+                        ? 'bg-emerald-600 dark:bg-emerald-500'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                        gdriveConfig.autoSync ? 'translate-x-5.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Background Auto-Sync Live Status Notice */}
+            {gdriveRuntime.autoSyncState.status !== 'idle' && (
+              <div
+                role="status"
+                className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  gdriveRuntime.autoSyncState.status === 'synced'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : gdriveRuntime.autoSyncState.status === 'syncing'
+                      ? 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-900/70 dark:bg-sky-950/40 dark:text-sky-300'
+                      : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/70 dark:bg-amber-950/40 dark:text-amber-300'
+                }`}
+              >
+                {gdriveRuntime.autoSyncState.status === 'syncing' ? (
+                  <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+                ) : gdriveRuntime.autoSyncState.status === 'synced' ? (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <p className="leading-relaxed">
+                  {gdriveRuntime.autoSyncState.message}
+                  {gdriveRuntime.autoSyncState.updatedAt && (
+                    <span className="ml-1.5 opacity-75 tabular-nums">
+                      （{formatTimestamp(gdriveRuntime.autoSyncState.updatedAt)}）
+                    </span>
+                  )}
+                </p>
+              </div>
+            )}
+
+            {/* Google Drive Action Status Banner */}
+            {gdriveBanner && (
+              <div
+                role="status"
+                className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  gdriveBanner.tone === 'success'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : gdriveBanner.tone === 'error'
+                      ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-300'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200'
+                }`}
+              >
+                {gdriveBanner.tone === 'error' ? (
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <p className="leading-relaxed">{gdriveBanner.message}</p>
+              </div>
+            )}
+
+            {/* Advanced Settings / Optional Google OAuth Client ID */}
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800">
               <button
                 type="button"
-                onClick={() => setShowToken((prev) => !prev)}
-                aria-label={showToken ? '隐藏 Token' : '显示 Token'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                onClick={() => setShowGdriveAdvanced((prev) => !prev)}
+                aria-expanded={showGdriveAdvanced}
+                className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
               >
-                {showToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                <span className="inline-flex items-center gap-1.5">
+                  <Settings2 className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                  {envGoogleClientId
+                    ? '高级设置（自定义 Google OAuth Client ID）'
+                    : '配置 Google OAuth Client ID（本地调试 / 自行部署）'}
+                </span>
+                {showGdriveAdvanced ? (
+                  <ChevronDown className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                )}
               </button>
+
+              {showGdriveAdvanced && (
+                <div className="space-y-2 border-t border-slate-200/80 px-3.5 py-3 dark:border-slate-800">
+                  <label
+                    htmlFor="gdrive-client-id-input"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    Google OAuth Client ID（可选，优先于环境变量{' '}
+                    <code className="font-mono">VITE_GOOGLE_CLIENT_ID</code>）
+                  </label>
+                  <input
+                    id="gdrive-client-id-input"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={gdriveConfig.customClientId}
+                    onChange={(e) => handleCustomClientIdChange(e.target.value)}
+                    placeholder={
+                      envGoogleClientId
+                        ? '留空则使用默认部署配置的 Client ID'
+                        : '1234567890-xxxxxxxx.apps.googleusercontent.com'
+                    }
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
+                  />
+                  <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                    在 Google Cloud Console 创建 Web 应用类型 OAuth 2.0 客户端 ID，启用 Google Drive API，并将当前站点来源添加到「已获授权的 JavaScript 来源」即可使用。
+                  </p>
+                </div>
+              )}
             </div>
           </div>
+        ) : (
+          <div className="mt-4">
+            {gistConfig.lastSyncedAt && (
+              <div className="mb-3 flex justify-end">
+                <span className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                  上次{getSyncDirectionLabel(gistConfig.lastSyncedDirection, 'gist')}：
+                  {formatTimestamp(gistConfig.lastSyncedAt)}
+                </span>
+              </div>
+            )}
 
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="gist-id-input"
-                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-              >
-                Private Gist ID
-              </label>
-              {trimmedGistId && (
-                <a
-                  href={`https://gist.github.com/${encodeURIComponent(trimmedGistId)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+            {/* Credential isolation security note */}
+            <div className="flex items-start gap-2 rounded-xl border border-slate-200/90 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-300">
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              <p className="leading-relaxed">
+                通过私有 Gist（{GIST_DATA_FILENAME}）同步。Token 与 Gist ID 独立保存在本机浏览器的{' '}
+                <code className="rounded bg-slate-200/70 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-700">
+                  {GIST_CONFIG_STORAGE_KEY}
+                </code>{' '}
+                中，<strong>绝不包含</strong>在导出的 JSON 备份或上传至 Gist 的数据文件里。
+              </p>
+            </div>
+
+            {/* Form Fields */}
+            <div className="mt-4 space-y-3.5">
+              <div>
+                <label
+                  htmlFor="gist-token-input"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300"
                 >
-                  在 GitHub 查看
-                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                </a>
+                  GitHub Personal Access Token（仅需 <code className="font-mono">gist</code> 权限）
+                </label>
+                <div className="relative mt-1">
+                  <input
+                    id="gist-token-input"
+                    type={showToken ? 'text' : 'password'}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={gistConfig.token}
+                    onChange={(e) => handleTokenChange(e.target.value)}
+                    placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
+                    className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-3 pr-10 font-mono text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowToken((prev) => !prev)}
+                    aria-label={showToken ? '隐藏 Token' : '显示 Token'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                  >
+                    {showToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="gist-id-input"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                  >
+                    Private Gist ID
+                  </label>
+                  {trimmedGistId && (
+                    <a
+                      href={`https://gist.github.com/${encodeURIComponent(trimmedGistId)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                    >
+                      在 GitHub 查看
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+                <input
+                  id="gist-id-input"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={gistConfig.gistId}
+                  onChange={(e) => handleGistIdChange(e.target.value)}
+                  placeholder="首次使用可留空，点击下方「自动创建私有 Gist」自动生成"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                />
+              </div>
+            </div>
+
+            {/* Sync Action Buttons */}
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              {!trimmedGistId && (
+                <button
+                  type="button"
+                  disabled={!hasToken || syncBusy !== null}
+                  onClick={handleCreatePrivateGist}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:text-sm"
+                >
+                  {syncBusy === 'create' ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                  )}
+                  自动创建私有 Gist
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={!hasToken || !trimmedGistId || syncBusy !== null}
+                onClick={handlePull}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 sm:text-sm"
+              >
+                {syncBusy === 'pull' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <CloudDownload className="h-4 w-4" aria-hidden="true" />
+                )}
+                拉取（Pull）
+              </button>
+
+              <button
+                type="button"
+                disabled={!hasToken || !trimmedGistId || syncBusy !== null}
+                onClick={handlePush}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:text-sm"
+              >
+                {syncBusy === 'push' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                ) : (
+                  <CloudUpload className="h-4 w-4" aria-hidden="true" />
+                )}
+                推送（Push）
+              </button>
+
+              {(hasToken || trimmedGistId) && (
+                <button
+                  type="button"
+                  disabled={syncBusy !== null}
+                  onClick={handleClearGistCredentials}
+                  className="ml-auto inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 disabled:opacity-45 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                >
+                  清除本机凭证
+                </button>
               )}
             </div>
-            <input
-              id="gist-id-input"
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              value={gistConfig.gistId}
-              onChange={(e) => handleGistIdChange(e.target.value)}
-              placeholder="首次使用可留空，点击下方「自动创建私有 Gist」自动生成"
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
-            />
-          </div>
-        </div>
 
-        {/* Sync Action Buttons */}
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          {!trimmedGistId && (
-            <button
-              type="button"
-              disabled={!hasToken || syncBusy !== null}
-              onClick={handleCreatePrivateGist}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:text-sm"
-            >
-              {syncBusy === 'create' ? (
-                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-              ) : (
-                <PlusCircle className="h-4 w-4" aria-hidden="true" />
+            {/* Sync Status Banner */}
+            {syncBanner && (
+              <div
+                role="status"
+                className={`mt-3.5 flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  syncBanner.tone === 'success'
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : syncBanner.tone === 'error'
+                      ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-300'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200'
+                }`}
+              >
+                {syncBanner.tone === 'error' ? (
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+                <p className="leading-relaxed">{syncBanner.message}</p>
+              </div>
+            )}
+
+            {/* 3-Step GitHub Token Guide Accordion */}
+            <div className="mt-4 rounded-xl border border-slate-200/80 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowGuide((prev) => !prev)}
+                aria-expanded={showGuide}
+                className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <HelpCircle className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                  3 步申请仅含 gist 权限的 GitHub Token 指引
+                </span>
+                {showGuide ? (
+                  <ChevronDown className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                )}
+              </button>
+
+              {showGuide && (
+                <ol className="space-y-2 border-t border-slate-200/80 px-4 py-3 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:text-slate-300">
+                  <li>
+                    <strong className="text-slate-900 dark:text-white">第 1 步：</strong>
+                    登录 GitHub，进入{' '}
+                    <a
+                      href="https://github.com/settings/tokens/new?scopes=gist&description=CardPerk%20Sync"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-medium text-slate-900 underline decoration-slate-400 underline-offset-2 hover:decoration-slate-900 dark:text-white"
+                    >
+                      Settings → Developer settings → Personal access tokens → Tokens (classic)
+                    </a>{' '}
+                    点击「Generate new token」。
+                  </li>
+                  <li>
+                    <strong className="text-slate-900 dark:text-white">第 2 步：</strong>
+                    填写备注（如 <code className="font-mono">CardPerk Sync</code>），
+                    <strong>只勾选 <code className="font-mono">gist</code> 权限</strong>
+                    （不要勾选 repo 等其他权限），然后点击页面底部的「Generate token」。
+                  </li>
+                  <li>
+                    <strong className="text-slate-900 dark:text-white">第 3 步：</strong>
+                    复制生成的 Token 粘贴到上方输入框；首次配置可留空 Gist ID 点击「自动创建私有 Gist」。在另一台设备只需填入相同的 Token 与 Gist ID 即可拉取或推送。
+                  </li>
+                </ol>
               )}
-              自动创建私有 Gist
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={!hasToken || !trimmedGistId || syncBusy !== null}
-            onClick={handlePull}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 sm:text-sm"
-          >
-            {syncBusy === 'pull' ? (
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <CloudDownload className="h-4 w-4" aria-hidden="true" />
-            )}
-            拉取（Pull）
-          </button>
-
-          <button
-            type="button"
-            disabled={!hasToken || !trimmedGistId || syncBusy !== null}
-            onClick={handlePush}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:text-sm"
-          >
-            {syncBusy === 'push' ? (
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-            ) : (
-              <CloudUpload className="h-4 w-4" aria-hidden="true" />
-            )}
-            推送（Push）
-          </button>
-
-          {(hasToken || trimmedGistId) && (
-            <button
-              type="button"
-              disabled={syncBusy !== null}
-              onClick={handleClearGistCredentials}
-              className="ml-auto inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 disabled:opacity-45 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-            >
-              清除本机凭证
-            </button>
-          )}
-        </div>
-
-        {/* Sync Status Banner */}
-        {syncBanner && (
-          <div
-            role="status"
-            className={`mt-3.5 flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
-              syncBanner.tone === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300'
-                : syncBanner.tone === 'error'
-                  ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-300'
-                  : 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200'
-            }`}
-          >
-            {syncBanner.tone === 'error' ? (
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            ) : (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            )}
-            <p className="leading-relaxed">{syncBanner.message}</p>
+            </div>
           </div>
         )}
-
-        {/* 3-Step GitHub Token Guide Accordion */}
-        <div className="mt-4 rounded-xl border border-slate-200/80 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={() => setShowGuide((prev) => !prev)}
-            aria-expanded={showGuide}
-            className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <HelpCircle className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-              3 步申请仅含 gist 权限的 GitHub Token 指引
-            </span>
-            {showGuide ? (
-              <ChevronDown className="h-4 w-4 text-slate-400" aria-hidden="true" />
-            ) : (
-              <ChevronRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
-            )}
-          </button>
-
-          {showGuide && (
-            <ol className="space-y-2 border-t border-slate-200/80 px-4 py-3 text-xs leading-relaxed text-slate-600 dark:border-slate-800 dark:text-slate-300">
-              <li>
-                <strong className="text-slate-900 dark:text-white">第 1 步：</strong>
-                登录 GitHub，进入{' '}
-                <a
-                  href="https://github.com/settings/tokens/new?scopes=gist&description=CardPerk%20Sync"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-medium text-slate-900 underline decoration-slate-400 underline-offset-2 hover:decoration-slate-900 dark:text-white"
-                >
-                  Settings → Developer settings → Personal access tokens → Tokens (classic)
-                </a>{' '}
-                点击「Generate new token」。
-              </li>
-              <li>
-                <strong className="text-slate-900 dark:text-white">第 2 步：</strong>
-                填写备注（如 <code className="font-mono">CardPerk Sync</code>），
-                <strong>只勾选 <code className="font-mono">gist</code> 权限</strong>
-                （不要勾选 repo 等其他权限），然后点击页面底部的「Generate token」。
-              </li>
-              <li>
-                <strong className="text-slate-900 dark:text-white">第 3 步：</strong>
-                复制生成的 Token 粘贴到上方输入框；首次配置可留空 Gist ID 点击「自动创建私有 Gist」。在另一台设备只需填入相同的 Token 与 Gist ID 即可拉取或推送。
-              </li>
-            </ol>
-          )}
-        </div>
       </section>
 
       {/* Section 2: Local JSON Backup & Restore */}
@@ -882,6 +1451,7 @@ export function SettingsView() {
       <SyncConflictModal
         open={pendingConflict !== null}
         conflict={pendingConflict?.conflict ?? null}
+        providerLabel={pendingConflict?.provider === 'gdrive' ? 'Google Drive' : 'GitHub Gist'}
         busy={syncBusy === 'resolve'}
         onUseRemote={handleResolveUseRemote}
         onForcePushLocal={handleResolveForcePushLocal}
@@ -891,7 +1461,7 @@ export function SettingsView() {
       <ConfirmDialog
         open={confirmClearOpen}
         title={isDemoDataLoaded ? '清空演示数据？' : '清空全部本地数据？'}
-        description="清空后当前浏览器的所有卡片、周期福利、核销记录和卡券都将被移除（不会删除你的 GitHub Gist 凭证或云端备份）。建议先导出 JSON 备份。"
+        description="清空后当前浏览器的所有卡片、周期福利、核销记录和卡券都将被移除（不会删除你的云端同步配置或云端备份）。建议先导出 JSON 备份。"
         confirmLabel="确认清空"
         onConfirm={() => {
           clearAllData();

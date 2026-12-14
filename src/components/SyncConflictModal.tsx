@@ -7,22 +7,24 @@ import {
   Cloud,
   X,
 } from 'lucide-react';
-import type { SyncConflictEvaluation } from '../sync/gistSync';
+import type { SyncConflictEvaluation } from '../sync/syncCommon';
 import { formatTimestamp } from '../utils/formatters';
 
 interface SyncConflictModalProps {
   open: boolean;
   conflict: SyncConflictEvaluation | null;
+  providerLabel?: string;
   busy?: boolean;
   onUseRemote: () => void;
   onForcePushLocal: () => void;
   onCancel: () => void;
 }
 
-function getConflictHeadline(conflict: SyncConflictEvaluation): string {
+function getConflictHeadline(conflict: SyncConflictEvaluation, providerLabel?: string): string {
+  const remoteName = providerLabel ? `云端（${providerLabel}）` : '云端';
   switch (conflict.reason) {
     case 'remote-newer':
-      return '检测到云端 Gist 有更新的修改，已拦截推送以防丢失云端数据。';
+      return `检测到${remoteName}有更新的修改，已拦截推送以防丢失云端数据。`;
     case 'local-newer':
       return '检测到当前设备有更新的修改，已拦截拉取以防丢失本地数据。';
     case 'diverged-same-timestamp':
@@ -37,6 +39,7 @@ function getConflictHeadline(conflict: SyncConflictEvaluation): string {
 export function SyncConflictModal({
   open,
   conflict,
+  providerLabel,
   busy = false,
   onUseRemote,
   onForcePushLocal,
@@ -85,7 +88,7 @@ export function SyncConflictModal({
               同步冲突确认
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              {getConflictHeadline(conflict)}
+              {getConflictHeadline(conflict, providerLabel)}
             </p>
           </div>
           <button
@@ -170,7 +173,7 @@ export function SyncConflictModal({
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
                 <Cloud className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                云端 Gist
+                {providerLabel ? `云端 · ${providerLabel}` : '云端数据'}
               </span>
               {reason === 'remote-newer' && (
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/70 dark:text-amber-200">

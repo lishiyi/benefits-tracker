@@ -1,0 +1,1383 @@
+import {
+  serializeAppDataForBackup,
+  summarizeAppData,
+  toCanonicalAppData,
+  type AppDataSummary,
+} from '../storage/backupValidator';
+import type { StorageLike } from '../storage/localStore';
+import type { AppData } from '../types/models';
+import {
+  SYNC_DATA_FILENAME,
+  computeAppDataContentHash,
+  evaluateSyncConflict,
+  getDefaultStorage,
+  validateRemoteSyncPayload,
+  type SyncActionDirection,
+  type SyncConflictEvaluation,
+} from './syncCommon';
+
+/**
+ * Isolated localStorage key for Google Drive sync metadata ONLY.
+ * Strictly excludes OAuth `access_token`, which is kept exclusively in memory.
+ */
+export const GOOGLE_DRIVE_CONFIG_STORAGE_KEY = 'cardperk:gdrive-sync-config';
+export const GOOGLE_DRIVE_DATA_FILENAME = SYNC_DATA_FILENAME;
+export const GOOGLE_DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+export const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
+
+const GOOGLE_DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files';
+const GOOGLE_DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
+const TOKEN_EXPIRY_BUFFER_MS = 60_000;
+const GIS_LOAD_TIMEOUT_MS = 15_000;
+const MULTIPART_BOUNDARY = 'cardperk_drive_appdata_boundary_v1';
+
+export interface GoogleDriveSyncConfig {
+  fileId: string;
+  autoSync: boolean;
+  lastSyncedAt?: string;
+  lastSyncedDirection?: SyncActionDirection;
+  lastSyncedHash?: string;
+  customClientId: string;
+}
+
+export type GoogleAutoSyncState =
+  | { status: 'idle'; message?: string; updatedAt?: string }
+  | { status: 'syncing'; message: string; updatedAt?: string }
+  | { status: 'synced'; message: string; updatedAt: string }
+  | { status: 'paused-conflict'; message: string; updatedAt: string }
+  | { status: 'paused-auth-expired'; message: string; updatedAt: string }
+  | { status: 'paused-error'; message: string; updatedAt: string };
+
+export interface GoogleDriveRuntimeSnapshot {
+  connected: boolean;
+  expiresAt: number | null;
+  configVersion: number;
+  autoSyncState: GoogleAutoSyncState;
+}
+
+export interface GoogleDriveFileMetadata {
+  id: string;
+  name?: string;
+  modifiedTime?: string;
+}
+
+export interface GoogleDriveFetchOptions {
+  fetchImpl?: typeof fetch;
+  now?: string;
+}
+
+export interface GoogleDriveSyncOptions extends GoogleDriveFetchOptions {
+  force?: boolean;
+  storage?: StorageLike | null;
+}
+
+export type GoogleTokenPromptMode = '' | 'consent' | 'select_account' | 'none';
+
+export interface RequestGoogleTokenOptions {
+  prompt?: GoogleTokenPromptMode;
+  nowMs?: number;
+}
+
+export type RequestGoogleTokenResult =
+  | {
+      ok: true;
+      accessToken: string;
+      expiresAt: number;
+    }
+  | {
+      ok: false;
+      error: string;
+      code?: string;
+    };
+
+export type FindDriveFileResult =
+  | { ok: true; file: GoogleDriveFileMetadata | null }
+  | { ok: false; error: string; statusCode?: number; authExpired?: boolean };
+
+export type DownloadDriveFileResult =
+  | {
+      ok: true;
+      fileId: string;
+      data: AppData;
+      summary: AppDataSummary;
+      contentHash: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      statusCode?: number;
+      notFound?: boolean;
+      authExpired?: boolean;
+    };
+
+export type WriteDriveFileResult =
+  | {
+      ok: true;
+      fileId: string;
+      modifiedTime?: string;
+      syncedAt: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      statusCode?: number;
+      notFound?: boolean;
+      authExpired?: boolean;
+    };
+
+export type PullFromGoogleDriveResult =
+  | {
+      status: 'pulled' | 'in-sync';
+      data: AppData;
+      summary: AppDataSummary;
+      contentHash: string;
+      fileId: string;
+      syncedAt: string;
+    }
+  | {
+      status: 'conflict';
+      conflict: SyncConflictEvaluation;
+      remoteData: AppData;
+      fileId: string;
+    }
+  | {
+      status: 'auth-expired';
+      error: string;
+      statusCode: 401;
+    }
+  | {
+      status: 'error';
+      error: string;
+      statusCode?: number;
+    };
+
+export type PushToGoogleDriveResult =
+  | {
+      status: 'pushed' | 'in-sync';
+      created?: boolean;
+      data: AppData;
+      summary: AppDataSummary;
+      contentHash: string;
+      fileId: string;
+      syncedAt: string;
+    }
+  | {
+      status: 'conflict';
+      conflict: SyncConflictEvaluation;
+      remoteData: AppData;
+      fileId: string;
+    }
+  | {
+      status: 'auth-expired';
+      error: string;
+      statusCode: 401;
+    }
+  | {
+      status: 'error';
+      error: string;
+      statusCode?: number;
+    };
+
+// --- Minimal Google Identity Services (GIS) Token Model type declarations ---
+
+export interface GisTokenResponse {
+  access_token?: string;
+  expires_in?: number | string;
+  scope?: string;
+  token_type?: string;
+  error?: string;
+  error_description?: string;
+}
+
+export interface GisTokenClientError {
+  type?: 'popup_closed' | 'popup_failed_to_open' | 'unknown' | string;
+  message?: string;
+}
+
+export interface GisTokenClient {
+  requestAccessToken: (overrideConfig?: { prompt?: string; hint?: string }) => void;
+}
+
+export interface GisOAuth2Namespace {
+  initTokenClient: (config: {
+    client_id: string;
+    scope: string;
+    callback: (response: GisTokenResponse) => void;
+    error_callback?: (error: GisTokenClientError) => void;
+  }) => GisTokenClient;
+  revoke: (token: string, done?: () => void) => void;
+}
+
+interface GoogleGlobalNamespace {
+  accounts?: {
+    oauth2?: GisOAuth2Namespace;
+  };
+}
+
+function getGoogleOAuth2(): GisOAuth2Namespace | null {
+  const g = (globalThis as { google?: GoogleGlobalNamespace }).google;
+  return g?.accounts?.oauth2 ?? null;
+}
+
+// --- Strictly in-memory OAuth token store (NEVER written to storage) ---
+
+interface InMemoryTokenState {
+  accessToken: string;
+  expiresAt: number;
+}
+
+let inMemoryToken: InMemoryTokenState | null = null;
+let configVersionCounter = 0;
+let autoSyncState: GoogleAutoSyncState = { status: 'idle' };
+let gisLoadPromise: Promise<GisOAuth2Namespace> | null = null;
+
+const runtimeListeners = new Set<(snapshot: GoogleDriveRuntimeSnapshot) => void>();
+
+function notifyRuntimeListeners(): void {
+  const snapshot = getGoogleDriveRuntimeSnapshot();
+  for (const listener of runtimeListeners) {
+    listener(snapshot);
+  }
+}
+
+/** Returns the valid in-memory Google OAuth access token, or `null` if missing or expiring within 60s. */
+export function getGoogleAccessToken(nowMs: number = Date.now()): string | null {
+  if (!inMemoryToken) {
+    return null;
+  }
+  if (inMemoryToken.expiresAt - nowMs <= TOKEN_EXPIRY_BUFFER_MS) {
+    inMemoryToken = null;
+    notifyRuntimeListeners();
+    return null;
+  }
+  return inMemoryToken.accessToken;
+}
+
+/** Returns whether a non-expiring in-memory Google access token is currently available. */
+export function isGoogleTokenValid(nowMs: number = Date.now()): boolean {
+  return getGoogleAccessToken(nowMs) !== null;
+}
+
+/** Sets the in-memory Google access token (for runtime auth completion and unit testing). */
+export function setInMemoryGoogleToken(accessToken: string, expiresAt: number): void {
+  const trimmed = accessToken.trim();
+  if (!trimmed) {
+    clearInMemoryGoogleToken();
+    return;
+  }
+  inMemoryToken = { accessToken: trimmed, expiresAt };
+  notifyRuntimeListeners();
+}
+
+/** Clears the in-memory Google access token without touching localStorage metadata. */
+export function clearInMemoryGoogleToken(): void {
+  if (inMemoryToken !== null) {
+    inMemoryToken = null;
+    notifyRuntimeListeners();
+  }
+}
+
+export function getGoogleDriveRuntimeSnapshot(nowMs: number = Date.now()): GoogleDriveRuntimeSnapshot {
+  const valid =
+    inMemoryToken !== null && inMemoryToken.expiresAt - nowMs > TOKEN_EXPIRY_BUFFER_MS;
+  return {
+    connected: valid,
+    expiresAt: valid && inMemoryToken ? inMemoryToken.expiresAt : null,
+    configVersion: configVersionCounter,
+    autoSyncState,
+  };
+}
+
+export function subscribeGoogleDriveRuntime(
+  listener: (snapshot: GoogleDriveRuntimeSnapshot) => void,
+): () => void {
+  runtimeListeners.add(listener);
+  return () => {
+    runtimeListeners.delete(listener);
+  };
+}
+
+export function setGoogleAutoSyncState(next: GoogleAutoSyncState): void {
+  autoSyncState = next;
+  notifyRuntimeListeners();
+}
+
+export function resetGoogleAutoSyncState(): void {
+  if (autoSyncState.status !== 'idle') {
+    autoSyncState = { status: 'idle' };
+    notifyRuntimeListeners();
+  }
+}
+
+// --- Config persistence (strictly non-sensitive metadata only) ---
+
+export function getEnvGoogleClientId(): string {
+  try {
+    const raw = import.meta.env?.VITE_GOOGLE_CLIENT_ID;
+    return typeof raw === 'string' ? raw.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Resolves effective Google OAuth Client ID: user-entered customClientId > VITE_GOOGLE_CLIENT_ID. */
+export function resolveGoogleClientId(
+  config?: Pick<GoogleDriveSyncConfig, 'customClientId'>,
+  envClientId?: string,
+): string {
+  const custom = config?.customClientId?.trim() ?? '';
+  if (custom.length > 0) {
+    return custom;
+  }
+  if (envClientId !== undefined) {
+    return envClientId.trim();
+  }
+  return getEnvGoogleClientId();
+}
+
+export function createEmptyGoogleDriveConfig(): GoogleDriveSyncConfig {
+  return {
+    fileId: '',
+    autoSync: false,
+    customClientId: '',
+  };
+}
+
+export function loadGoogleDriveConfig(
+  storage: StorageLike | null = getDefaultStorage(),
+): GoogleDriveSyncConfig {
+  const empty = createEmptyGoogleDriveConfig();
+  if (!storage) {
+    return empty;
+  }
+  try {
+    const raw = storage.getItem(GOOGLE_DRIVE_CONFIG_STORAGE_KEY);
+    if (!raw) {
+      return empty;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return empty;
+    }
+    const obj = parsed as Record<string, unknown>;
+    return {
+      fileId: typeof obj.fileId === 'string' ? obj.fileId.trim() : '',
+      autoSync: typeof obj.autoSync === 'boolean' ? obj.autoSync : false,
+      lastSyncedAt: typeof obj.lastSyncedAt === 'string' ? obj.lastSyncedAt : undefined,
+      lastSyncedDirection:
+        obj.lastSyncedDirection === 'pull' ||
+        obj.lastSyncedDirection === 'push' ||
+        obj.lastSyncedDirection === 'create'
+          ? obj.lastSyncedDirection
+          : undefined,
+      lastSyncedHash: typeof obj.lastSyncedHash === 'string' ? obj.lastSyncedHash : undefined,
+      customClientId: typeof obj.customClientId === 'string' ? obj.customClientId.trim() : '',
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * Persists strictly whitelisted non-sensitive Google Drive sync metadata.
+ * Never writes `access_token` or any OAuth secret into `localStorage`.
+ */
+export function saveGoogleDriveConfig(
+  config: GoogleDriveSyncConfig,
+  storage: StorageLike | null = getDefaultStorage(),
+): boolean {
+  if (!storage) {
+    return false;
+  }
+  try {
+    const sanitized: GoogleDriveSyncConfig = {
+      fileId: config.fileId.trim(),
+      autoSync: Boolean(config.autoSync),
+      customClientId: config.customClientId.trim(),
+      ...(config.lastSyncedAt ? { lastSyncedAt: config.lastSyncedAt } : {}),
+      ...(config.lastSyncedDirection ? { lastSyncedDirection: config.lastSyncedDirection } : {}),
+      ...(config.lastSyncedHash ? { lastSyncedHash: config.lastSyncedHash } : {}),
+    };
+    storage.setItem(GOOGLE_DRIVE_CONFIG_STORAGE_KEY, JSON.stringify(sanitized));
+    configVersionCounter += 1;
+    notifyRuntimeListeners();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearGoogleDriveConfig(
+  storage: StorageLike | null = getDefaultStorage(),
+): boolean {
+  if (!storage) {
+    return false;
+  }
+  try {
+    storage.removeItem(GOOGLE_DRIVE_CONFIG_STORAGE_KEY);
+    configVersionCounter += 1;
+    notifyRuntimeListeners();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// --- On-demand Google Identity Services (GIS) loader & OAuth helpers ---
+
+/**
+ * Lazily injects `https://accounts.google.com/gsi/client` with singleton deduplication.
+ * Never blocks initial page load and surfaces clear Chinese errors when offline or blocked.
+ */
+export function loadGoogleIdentityServices(): Promise<GisOAuth2Namespace> {
+  const existingOAuth2 = getGoogleOAuth2();
+  if (existingOAuth2 && typeof existingOAuth2.initTokenClient === 'function') {
+    return Promise.resolve(existingOAuth2);
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return Promise.reject(
+      new Error('当前处于离线状态，无法加载 Google 登录服务，请恢复网络连接后重试。'),
+    );
+  }
+
+  if (typeof document === 'undefined') {
+    return Promise.reject(new Error('当前运行环境不支持加载 Google Identity Services。'));
+  }
+
+  if (gisLoadPromise) {
+    return gisLoadPromise;
+  }
+
+  gisLoadPromise = new Promise<GisOAuth2Namespace>((resolve, reject) => {
+    let settled = false;
+    const finishError = (message: string) => {
+      if (settled) return;
+      settled = true;
+      gisLoadPromise = null;
+      reject(new Error(message));
+    };
+
+    const finishSuccess = () => {
+      if (settled) return;
+      const oauth2 = getGoogleOAuth2();
+      if (oauth2 && typeof oauth2.initTokenClient === 'function') {
+        settled = true;
+        resolve(oauth2);
+      } else {
+        finishError('Google 登录脚本已加载，但未检测到 OAuth2 接口，请刷新页面后重试。');
+      }
+    };
+
+    const timer = globalThis.setTimeout(() => {
+      finishError('加载 Google 登录服务超时，请检查网络环境或稍后重试。');
+    }, GIS_LOAD_TIMEOUT_MS);
+
+    const existingScript = document.querySelector<HTMLScriptElement>(
+      `script[src="${GIS_SCRIPT_URL}"]`,
+    );
+
+    const script = existingScript ?? document.createElement('script');
+    const onLoad = () => {
+      globalThis.clearTimeout(timer);
+      finishSuccess();
+    };
+    const onError = () => {
+      globalThis.clearTimeout(timer);
+      if (!existingScript && script.parentNode) {
+        script.parentNode.removeChild(script);
+      }
+      finishError('无法加载 Google 登录服务（accounts.google.com），请检查网络或代理设置后重试。');
+    };
+
+    script.addEventListener('load', onLoad, { once: true });
+    script.addEventListener('error', onError, { once: true });
+
+    if (!existingScript) {
+      script.src = GIS_SCRIPT_URL;
+      script.async = true;
+      script.defer = true;
+      document.head.appendChild(script);
+    }
+  });
+
+  return gisLoadPromise;
+}
+
+function mapGisPopupError(error: GisTokenClientError): { message: string; code: string } {
+  const code = error.type ?? 'unknown';
+  switch (code) {
+    case 'popup_failed_to_open':
+      return {
+        code,
+        message:
+          'Google 授权弹窗被浏览器或 PWA 拦截，请允许本站弹出窗口后重试（iOS 主屏幕应用如无法弹窗，请在 Safari 中打开完成授权）。',
+      };
+    case 'popup_closed':
+      return {
+        code,
+        message: '你关闭了 Google 授权窗口，未完成连接。',
+      };
+    default:
+      return {
+        code,
+        message: error.message
+          ? `Google 授权失败：${error.message}`
+          : 'Google 授权弹窗未能完成，请允许弹窗后重试。',
+      };
+  }
+}
+
+function mapGisOAuthResponseError(
+  errorCode: string,
+  description?: string,
+): { message: string; code: string } {
+  switch (errorCode) {
+    case 'access_denied':
+      return {
+        code: errorCode,
+        message: '你取消或拒绝了 Google Drive 授权请求，未连接账号。',
+      };
+    case 'interaction_required':
+    case 'login_required':
+    case 'consent_required':
+      return {
+        code: errorCode,
+        message: '需要交互确认 Google 登录授权，请点击「连接 Google 账号」。',
+      };
+    case 'invalid_client':
+      return {
+        code: errorCode,
+        message: 'Google OAuth Client ID 无效，或当前站点域名未添加到已授权的 JavaScript 来源。',
+      };
+    default:
+      return {
+        code: errorCode,
+        message: description
+          ? `Google 授权返回错误（${errorCode}）：${description}`
+          : `Google 授权返回错误（${errorCode}），请稍后重试。`,
+      };
+  }
+}
+
+/**
+ * Requests a short-lived Google OAuth access token scoped exclusively to `drive.appdata`.
+ * Stores the token strictly in memory with `expiresAt` tracking.
+ */
+export async function requestGoogleAccessToken(
+  clientId: string,
+  options?: RequestGoogleTokenOptions,
+): Promise<RequestGoogleTokenResult> {
+  const trimmedClientId = clientId.trim();
+  if (!trimmedClientId) {
+    return {
+      ok: false,
+      code: 'missing_client_id',
+      error: '请先配置 Google OAuth Client ID（环境变量 VITE_GOOGLE_CLIENT_ID 或展开「高级设置」填写）。',
+    };
+  }
+
+  let oauth2: GisOAuth2Namespace;
+  try {
+    oauth2 = await loadGoogleIdentityServices();
+  } catch (err) {
+    return {
+      ok: false,
+      code: 'gis_load_failed',
+      error: err instanceof Error ? err.message : '加载 Google 登录服务失败。',
+    };
+  }
+
+  const prompt: GoogleTokenPromptMode = options?.prompt ?? 'consent';
+
+  return new Promise<RequestGoogleTokenResult>((resolve) => {
+    let settled = false;
+    const settle = (result: RequestGoogleTokenResult) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    try {
+      const tokenClient = oauth2.initTokenClient({
+        client_id: trimmedClientId,
+        scope: GOOGLE_DRIVE_APPDATA_SCOPE,
+        callback: (response: GisTokenResponse) => {
+          if (response.error) {
+            const mapped = mapGisOAuthResponseError(response.error, response.error_description);
+            settle({ ok: false, error: mapped.message, code: mapped.code });
+            return;
+          }
+          if (!response.access_token) {
+            settle({
+              ok: false,
+              code: 'empty_token',
+              error: 'Google 授权未返回有效的访问令牌，请重试。',
+            });
+            return;
+          }
+          const expiresInSeconds = Number(response.expires_in);
+          const validDurationSec =
+            Number.isFinite(expiresInSeconds) && expiresInSeconds > 0 ? expiresInSeconds : 3600;
+          const nowMs = options?.nowMs ?? Date.now();
+          const expiresAt = nowMs + validDurationSec * 1000;
+          setInMemoryGoogleToken(response.access_token, expiresAt);
+          resetGoogleAutoSyncState();
+          settle({ ok: true, accessToken: response.access_token, expiresAt });
+        },
+        error_callback: (error: GisTokenClientError) => {
+          const mapped = mapGisPopupError(error);
+          settle({ ok: false, error: mapped.message, code: mapped.code });
+        },
+      });
+
+      tokenClient.requestAccessToken({ prompt });
+    } catch (err) {
+      settle({
+        ok: false,
+        code: 'init_failed',
+        error: `启动 Google 授权失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
+  });
+}
+
+/** Revokes the Google OAuth access token via GIS (if loaded) and clears in-memory credentials. */
+export async function revokeGoogleAccessToken(token?: string): Promise<void> {
+  const targetToken = (token ?? inMemoryToken?.accessToken ?? '').trim();
+  clearInMemoryGoogleToken();
+  resetGoogleAutoSyncState();
+
+  if (!targetToken) {
+    return;
+  }
+
+  const oauth2 = getGoogleOAuth2();
+  if (!oauth2 || typeof oauth2.revoke !== 'function') {
+    return;
+  }
+
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = globalThis.setTimeout(done, 3000);
+    try {
+      oauth2.revoke(targetToken, () => {
+        globalThis.clearTimeout(timer);
+        done();
+      });
+    } catch {
+      globalThis.clearTimeout(timer);
+      done();
+    }
+  });
+}
+
+// --- Google Drive REST API v3 (appDataFolder) operations ---
+
+function buildDriveAuthHeaders(accessToken: string, contentType?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken.trim()}`,
+  };
+  if (contentType) {
+    headers['Content-Type'] = contentType;
+  }
+  return headers;
+}
+
+async function readDriveErrorMessage(response: Response): Promise<string | undefined> {
+  try {
+    const body = (await response.json()) as {
+      error?: { message?: unknown } | string;
+    };
+    if (typeof body.error === 'string') {
+      return body.error;
+    }
+    if (body.error && typeof body.error.message === 'string') {
+      return body.error.message;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function mapDriveHttpError(status: number, apiMessage?: string): string {
+  switch (status) {
+    case 401:
+      return 'Google 授权已过期或被撤销，请重新连接 Google 账号。';
+    case 403:
+      return apiMessage
+        ? `Google Drive 拒绝访问（403）：${apiMessage}`
+        : 'Google Drive 拒绝访问（403），请确认已启用 Google Drive API 且配额充足。';
+    case 404:
+      return '云端同步文件不存在或已被移除（404）。';
+    case 429:
+      return 'Google Drive 请求过于频繁（429），请稍后再试。';
+    default:
+      return apiMessage
+        ? `Google Drive API 请求失败（HTTP ${status}）：${apiMessage}`
+        : `Google Drive API 请求失败（HTTP ${status}）。`;
+  }
+}
+
+function handleUnauthorized(): void {
+  clearInMemoryGoogleToken();
+}
+
+/** Searches `appDataFolder` for `cardperk-data.json`, preferring the most recently modified file. */
+export async function findGoogleDriveDataFile(
+  accessToken: string,
+  options?: GoogleDriveFetchOptions,
+): Promise<FindDriveFileResult> {
+  const trimmedToken = accessToken.trim();
+  if (!trimmedToken) {
+    return {
+      ok: false,
+      authExpired: true,
+      statusCode: 401,
+      error: '尚未连接 Google 账号，请先授权登录。',
+    };
+  }
+
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  const params = new URLSearchParams({
+    spaces: 'appDataFolder',
+    q: `name='${GOOGLE_DRIVE_DATA_FILENAME}' and trashed=false`,
+    fields: 'files(id,name,modifiedTime)',
+    orderBy: 'modifiedTime desc',
+  });
+
+  try {
+    const response = await fetchImpl(`${GOOGLE_DRIVE_FILES_API}?${params.toString()}`, {
+      method: 'GET',
+      headers: buildDriveAuthHeaders(trimmedToken),
+      cache: 'no-store',
+    });
+
+    if (response.status === 401) {
+      handleUnauthorized();
+      return {
+        ok: false,
+        authExpired: true,
+        statusCode: 401,
+        error: mapDriveHttpError(401),
+      };
+    }
+
+    if (!response.ok) {
+      const apiMsg = await readDriveErrorMessage(response);
+      return {
+        ok: false,
+        statusCode: response.status,
+        error: mapDriveHttpError(response.status, apiMsg),
+      };
+    }
+
+    const payload = (await response.json()) as { files?: GoogleDriveFileMetadata[] };
+    const firstFile = Array.isArray(payload.files)
+      ? payload.files.find((item) => typeof item?.id === 'string' && item.id.trim().length > 0) ??
+        null
+      : null;
+
+    return { ok: true, file: firstFile };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `网络请求失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/** Downloads `cardperk-data.json` by `fileId` and strictly validates it via `backupValidator.ts`. */
+export async function downloadGoogleDriveFile(
+  accessToken: string,
+  fileId: string,
+  options?: GoogleDriveFetchOptions,
+): Promise<DownloadDriveFileResult> {
+  const trimmedToken = accessToken.trim();
+  const trimmedFileId = fileId.trim();
+  if (!trimmedToken) {
+    return {
+      ok: false,
+      authExpired: true,
+      statusCode: 401,
+      error: '尚未连接 Google 账号，请先授权登录。',
+    };
+  }
+  if (!trimmedFileId) {
+    return { ok: false, notFound: true, statusCode: 404, error: '未指定云端文件 ID。' };
+  }
+
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+
+  try {
+    const response = await fetchImpl(
+      `${GOOGLE_DRIVE_FILES_API}/${encodeURIComponent(trimmedFileId)}?alt=media`,
+      {
+        method: 'GET',
+        headers: buildDriveAuthHeaders(trimmedToken),
+        cache: 'no-store',
+      },
+    );
+
+    if (response.status === 401) {
+      handleUnauthorized();
+      return {
+        ok: false,
+        authExpired: true,
+        statusCode: 401,
+        error: mapDriveHttpError(401),
+      };
+    }
+
+    if (response.status === 404) {
+      return {
+        ok: false,
+        notFound: true,
+        statusCode: 404,
+        error: mapDriveHttpError(404),
+      };
+    }
+
+    if (!response.ok) {
+      const apiMsg = await readDriveErrorMessage(response);
+      return {
+        ok: false,
+        statusCode: response.status,
+        error: mapDriveHttpError(response.status, apiMsg),
+      };
+    }
+
+    const rawContent = await response.text();
+    const validation = validateRemoteSyncPayload(rawContent, GOOGLE_DRIVE_DATA_FILENAME);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        error: validation.error,
+      };
+    }
+
+    return {
+      ok: true,
+      fileId: trimmedFileId,
+      data: validation.data,
+      summary: validation.summary,
+      contentHash: validation.contentHash,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `网络请求失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/** Creates a new `cardperk-data.json` file inside `appDataFolder` via multipart upload. */
+export async function createGoogleDriveFile(
+  accessToken: string,
+  localData: AppData,
+  options?: GoogleDriveFetchOptions,
+): Promise<WriteDriveFileResult> {
+  const trimmedToken = accessToken.trim();
+  if (!trimmedToken) {
+    return {
+      ok: false,
+      authExpired: true,
+      statusCode: 401,
+      error: '尚未连接 Google 账号，请先授权登录。',
+    };
+  }
+
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  const syncedAt = options?.now ?? new Date().toISOString();
+
+  const metadata = JSON.stringify({
+    name: GOOGLE_DRIVE_DATA_FILENAME,
+    parents: ['appDataFolder'],
+    mimeType: 'application/json',
+  });
+  const mediaBody = serializeAppDataForBackup(localData);
+
+  const multipartBody = [
+    `--${MULTIPART_BOUNDARY}`,
+    'Content-Type: application/json; charset=UTF-8',
+    '',
+    metadata,
+    `--${MULTIPART_BOUNDARY}`,
+    'Content-Type: application/json; charset=UTF-8',
+    '',
+    mediaBody,
+    `--${MULTIPART_BOUNDARY}--`,
+  ].join('\r\n');
+
+  try {
+    const response = await fetchImpl(
+      `${GOOGLE_DRIVE_UPLOAD_API}?uploadType=multipart&fields=id,modifiedTime`,
+      {
+        method: 'POST',
+        headers: buildDriveAuthHeaders(
+          trimmedToken,
+          `multipart/related; boundary=${MULTIPART_BOUNDARY}`,
+        ),
+        body: multipartBody,
+      },
+    );
+
+    if (response.status === 401) {
+      handleUnauthorized();
+      return {
+        ok: false,
+        authExpired: true,
+        statusCode: 401,
+        error: mapDriveHttpError(401),
+      };
+    }
+
+    if (!response.ok) {
+      const apiMsg = await readDriveErrorMessage(response);
+      return {
+        ok: false,
+        statusCode: response.status,
+        error: mapDriveHttpError(response.status, apiMsg),
+      };
+    }
+
+    const payload = (await response.json()) as { id?: string; modifiedTime?: string };
+    if (!payload.id) {
+      return { ok: false, error: 'Google Drive 未返回新创建的文件 ID。' };
+    }
+
+    return {
+      ok: true,
+      fileId: payload.id,
+      modifiedTime: payload.modifiedTime,
+      syncedAt,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `网络请求失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/** Updates an existing `cardperk-data.json` file via PATCH media upload. */
+export async function updateGoogleDriveFile(
+  accessToken: string,
+  fileId: string,
+  localData: AppData,
+  options?: GoogleDriveFetchOptions,
+): Promise<WriteDriveFileResult> {
+  const trimmedToken = accessToken.trim();
+  const trimmedFileId = fileId.trim();
+  if (!trimmedToken) {
+    return {
+      ok: false,
+      authExpired: true,
+      statusCode: 401,
+      error: '尚未连接 Google 账号，请先授权登录。',
+    };
+  }
+  if (!trimmedFileId) {
+    return { ok: false, notFound: true, statusCode: 404, error: '未指定云端文件 ID。' };
+  }
+
+  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+  const syncedAt = options?.now ?? new Date().toISOString();
+
+  try {
+    const response = await fetchImpl(
+      `${GOOGLE_DRIVE_UPLOAD_API}/${encodeURIComponent(trimmedFileId)}?uploadType=media&fields=id,modifiedTime`,
+      {
+        method: 'PATCH',
+        headers: buildDriveAuthHeaders(trimmedToken, 'application/json; charset=UTF-8'),
+        body: serializeAppDataForBackup(localData),
+      },
+    );
+
+    if (response.status === 401) {
+      handleUnauthorized();
+      return {
+        ok: false,
+        authExpired: true,
+        statusCode: 401,
+        error: mapDriveHttpError(401),
+      };
+    }
+
+    if (response.status === 404) {
+      return {
+        ok: false,
+        notFound: true,
+        statusCode: 404,
+        error: mapDriveHttpError(404),
+      };
+    }
+
+    if (!response.ok) {
+      const apiMsg = await readDriveErrorMessage(response);
+      return {
+        ok: false,
+        statusCode: response.status,
+        error: mapDriveHttpError(response.status, apiMsg),
+      };
+    }
+
+    const payload = (await response.json()) as { id?: string; modifiedTime?: string };
+    return {
+      ok: true,
+      fileId: payload.id ?? trimmedFileId,
+      modifiedTime: payload.modifiedTime,
+      syncedAt,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `网络请求失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+// --- High-level Bidirectional Sync Workflows ---
+
+type ResolvedRemoteDriveState =
+  | {
+      status: 'found';
+      fileId: string;
+      data: AppData;
+      summary: AppDataSummary;
+      contentHash: string;
+    }
+  | { status: 'missing' }
+  | { status: 'auth-expired'; error: string; statusCode: 401 }
+  | { status: 'error'; error: string; statusCode?: number };
+
+function persistConfigPatch(
+  baseConfig: GoogleDriveSyncConfig,
+  patch: Partial<GoogleDriveSyncConfig>,
+  storage: StorageLike | null,
+): GoogleDriveSyncConfig {
+  const next: GoogleDriveSyncConfig = {
+    ...baseConfig,
+    ...patch,
+  };
+  saveGoogleDriveConfig(next, storage);
+  return next;
+}
+
+/**
+ * Resolves and downloads the remote `cardperk-data.json`, automatically recovering from stale `fileId` (404).
+ */
+async function resolveAndDownloadRemoteFile(
+  accessToken: string,
+  config: GoogleDriveSyncConfig,
+  storage: StorageLike | null,
+  options?: GoogleDriveFetchOptions,
+): Promise<ResolvedRemoteDriveState> {
+  const cachedFileId = config.fileId.trim();
+
+  if (cachedFileId) {
+    const direct = await downloadGoogleDriveFile(accessToken, cachedFileId, options);
+    if (direct.ok) {
+      return {
+        status: 'found',
+        fileId: direct.fileId,
+        data: direct.data,
+        summary: direct.summary,
+        contentHash: direct.contentHash,
+      };
+    }
+    if (direct.authExpired) {
+      return { status: 'auth-expired', error: direct.error, statusCode: 401 };
+    }
+    if (!direct.notFound) {
+      return { status: 'error', error: direct.error, statusCode: direct.statusCode };
+    }
+    // Cached fileId returned 404: clear stale fileId and rediscover via list query.
+    persistConfigPatch(config, { fileId: '' }, storage);
+  }
+
+  const found = await findGoogleDriveDataFile(accessToken, options);
+  if (!found.ok) {
+    if (found.authExpired) {
+      return { status: 'auth-expired', error: found.error, statusCode: 401 };
+    }
+    return { status: 'error', error: found.error, statusCode: found.statusCode };
+  }
+
+  if (!found.file) {
+    return { status: 'missing' };
+  }
+
+  const downloaded = await downloadGoogleDriveFile(accessToken, found.file.id, options);
+  if (!downloaded.ok) {
+    if (downloaded.authExpired) {
+      return { status: 'auth-expired', error: downloaded.error, statusCode: 401 };
+    }
+    if (downloaded.notFound) {
+      return { status: 'missing' };
+    }
+    return { status: 'error', error: downloaded.error, statusCode: downloaded.statusCode };
+  }
+
+  // Cache newly discovered fileId immediately.
+  if (downloaded.fileId !== cachedFileId) {
+    persistConfigPatch(config, { fileId: downloaded.fileId }, storage);
+  }
+
+  return {
+    status: 'found',
+    fileId: downloaded.fileId,
+    data: downloaded.data,
+    summary: downloaded.summary,
+    contentHash: downloaded.contentHash,
+  };
+}
+
+/**
+ * Safe Pull from Google Drive `appDataFolder`:
+ * 1. Resolves `cardperk-data.json` (auto-recovering on stale 404 `fileId`) and validates schema strictly.
+ * 2. Evaluates local vs remote conflict via `evaluateSyncConflict('pull', ...)`.
+ * 3. Returns `status: 'conflict'` without overwriting when local is newer or diverged, unless `force: true`.
+ */
+export async function pullFromGoogleDrive(
+  accessToken: string,
+  config: GoogleDriveSyncConfig,
+  localData: AppData,
+  options?: GoogleDriveSyncOptions,
+): Promise<PullFromGoogleDriveResult> {
+  const syncedAt = options?.now ?? new Date().toISOString();
+  const storage = options?.storage === undefined ? getDefaultStorage() : options.storage;
+
+  const remote = await resolveAndDownloadRemoteFile(accessToken, config, storage, options);
+  if (remote.status === 'auth-expired') {
+    return remote;
+  }
+  if (remote.status === 'error') {
+    return remote;
+  }
+  if (remote.status === 'missing') {
+    return {
+      status: 'error',
+      error: `Google Drive 应用专属空间中尚未找到 ${GOOGLE_DRIVE_DATA_FILENAME}，请先点击「上传到云端」。`,
+    };
+  }
+
+  const conflict = evaluateSyncConflict('pull', localData, remote.data);
+  if (conflict.hasConflict && !options?.force) {
+    return {
+      status: 'conflict',
+      conflict,
+      remoteData: remote.data,
+      fileId: remote.fileId,
+    };
+  }
+
+  persistConfigPatch(
+    config,
+    {
+      fileId: remote.fileId,
+      lastSyncedAt: syncedAt,
+      lastSyncedDirection: 'pull',
+      lastSyncedHash: remote.contentHash,
+    },
+    storage,
+  );
+
+  return {
+    status: conflict.inSync ? 'in-sync' : 'pulled',
+    data: remote.data,
+    summary: remote.summary,
+    contentHash: remote.contentHash,
+    fileId: remote.fileId,
+    syncedAt,
+  };
+}
+
+/**
+ * Safe Push to Google Drive `appDataFolder`:
+ * 1. Unless `force: true`, checks remote `cardperk-data.json` first and runs `evaluateSyncConflict('push', ...)`.
+ * 2. Returns `status: 'conflict'` (without issuing PATCH/POST) when remote is newer or diverged.
+ * 3. Creates the file via multipart upload if absent, or updates via PATCH media upload (recovering from 404).
+ */
+export async function pushToGoogleDrive(
+  accessToken: string,
+  config: GoogleDriveSyncConfig,
+  localData: AppData,
+  options?: GoogleDriveSyncOptions,
+): Promise<PushToGoogleDriveResult> {
+  const syncedAt = options?.now ?? new Date().toISOString();
+  const storage = options?.storage === undefined ? getDefaultStorage() : options.storage;
+  const canonicalLocal = toCanonicalAppData(localData);
+  const localSummary = summarizeAppData(canonicalLocal);
+  const localHash = computeAppDataContentHash(canonicalLocal);
+
+  let targetFileId = config.fileId.trim();
+
+  if (!options?.force) {
+    const remote = await resolveAndDownloadRemoteFile(accessToken, config, storage, options);
+    if (remote.status === 'auth-expired') {
+      return remote;
+    }
+    if (remote.status === 'error') {
+      return remote;
+    }
+
+    if (remote.status === 'found') {
+      targetFileId = remote.fileId;
+      const conflict = evaluateSyncConflict('push', canonicalLocal, remote.data);
+      if (conflict.hasConflict) {
+        return {
+          status: 'conflict',
+          conflict,
+          remoteData: remote.data,
+          fileId: remote.fileId,
+        };
+      }
+      if (conflict.inSync) {
+        persistConfigPatch(
+          config,
+          {
+            fileId: remote.fileId,
+            lastSyncedAt: syncedAt,
+            lastSyncedDirection: 'push',
+            lastSyncedHash: localHash,
+          },
+          storage,
+        );
+        return {
+          status: 'in-sync',
+          data: canonicalLocal,
+          summary: localSummary,
+          contentHash: localHash,
+          fileId: remote.fileId,
+          syncedAt,
+        };
+      }
+    } else {
+      targetFileId = '';
+    }
+  }
+
+  // If we have a fileId, attempt PATCH first; recover cleanly on 404.
+  if (targetFileId) {
+    const patched = await updateGoogleDriveFile(accessToken, targetFileId, canonicalLocal, {
+      fetchImpl: options?.fetchImpl,
+      now: syncedAt,
+    });
+
+    if (patched.ok) {
+      persistConfigPatch(
+        config,
+        {
+          fileId: patched.fileId,
+          lastSyncedAt: patched.syncedAt,
+          lastSyncedDirection: 'push',
+          lastSyncedHash: localHash,
+        },
+        storage,
+      );
+      return {
+        status: 'pushed',
+        data: canonicalLocal,
+        summary: localSummary,
+        contentHash: localHash,
+        fileId: patched.fileId,
+        syncedAt: patched.syncedAt,
+      };
+    }
+
+    if (patched.authExpired) {
+      return { status: 'auth-expired', error: patched.error, statusCode: 401 };
+    }
+
+    if (!patched.notFound) {
+      return { status: 'error', error: patched.error, statusCode: patched.statusCode };
+    }
+
+    // Stale fileId (404): clear it and fall through to rediscover or create.
+    persistConfigPatch(config, { fileId: '' }, storage);
+    targetFileId = '';
+  }
+
+  // When forcing without a valid cached fileId, check if a file already exists to avoid duplicates.
+  if (options?.force) {
+    const existing = await findGoogleDriveDataFile(accessToken, options);
+    if (!existing.ok) {
+      if (existing.authExpired) {
+        return { status: 'auth-expired', error: existing.error, statusCode: 401 };
+      }
+      return { status: 'error', error: existing.error, statusCode: existing.statusCode };
+    }
+    if (existing.file) {
+      const patched = await updateGoogleDriveFile(accessToken, existing.file.id, canonicalLocal, {
+        fetchImpl: options?.fetchImpl,
+        now: syncedAt,
+      });
+      if (patched.ok) {
+        persistConfigPatch(
+          config,
+          {
+            fileId: patched.fileId,
+            lastSyncedAt: patched.syncedAt,
+            lastSyncedDirection: 'push',
+            lastSyncedHash: localHash,
+          },
+          storage,
+        );
+        return {
+          status: 'pushed',
+          data: canonicalLocal,
+          summary: localSummary,
+          contentHash: localHash,
+          fileId: patched.fileId,
+          syncedAt: patched.syncedAt,
+        };
+      }
+      if (patched.authExpired) {
+        return { status: 'auth-expired', error: patched.error, statusCode: 401 };
+      }
+      if (!patched.notFound) {
+        return { status: 'error', error: patched.error, statusCode: patched.statusCode };
+      }
+    }
+  }
+
+  // Create brand-new file in appDataFolder via multipart upload.
+  const created = await createGoogleDriveFile(accessToken, canonicalLocal, {
+    fetchImpl: options?.fetchImpl,
+    now: syncedAt,
+  });
+  if (!created.ok) {
+    if (created.authExpired) {
+      return { status: 'auth-expired', error: created.error, statusCode: 401 };
+    }
+    return { status: 'error', error: created.error, statusCode: created.statusCode };
+  }
+
+  persistConfigPatch(
+    config,
+    {
+      fileId: created.fileId,
+      lastSyncedAt: created.syncedAt,
+      lastSyncedDirection: 'create',
+      lastSyncedHash: localHash,
+    },
+    storage,
+  );
+
+  return {
+    status: 'pushed',
+    created: true,
+    data: canonicalLocal,
+    summary: localSummary,
+    contentHash: localHash,
+    fileId: created.fileId,
+    syncedAt: created.syncedAt,
+  };
+}

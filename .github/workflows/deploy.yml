@@ -33,6 +33,8 @@ jobs:
         run: npm ci
 
       - name: Typecheck, test, and build
+        env:
+          VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
         run: npm run typecheck && npm run test && npm run build
 
       - name: Setup Pages

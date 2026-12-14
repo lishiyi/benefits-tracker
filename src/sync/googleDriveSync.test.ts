@@ -1,0 +1,534 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { serializeAppDataForBackup } from '../storage/backupValidator';
+import { STORAGE_KEY, type StorageLike } from '../storage/localStore';
+import { CURRENT_SCHEMA_VERSION, type AppData } from '../types/models';
+import {
+  GOOGLE_DRIVE_APPDATA_SCOPE,
+  GOOGLE_DRIVE_CONFIG_STORAGE_KEY,
+  GOOGLE_DRIVE_DATA_FILENAME,
+  clearGoogleDriveConfig,
+  clearInMemoryGoogleToken,
+  createEmptyGoogleDriveConfig,
+  getGoogleAccessToken,
+  isGoogleTokenValid,
+  loadGoogleDriveConfig,
+  pullFromGoogleDrive,
+  pushToGoogleDrive,
+  requestGoogleAccessToken,
+  resolveGoogleClientId,
+  revokeGoogleAccessToken,
+  saveGoogleDriveConfig,
+  setInMemoryGoogleToken,
+  type GisOAuth2Namespace,
+  type GoogleDriveSyncConfig,
+} from './googleDriveSync';
+import { computeAppDataContentHash } from './syncCommon';
+
+function createMemoryStorage(initial: Record<string, string> = {}): StorageLike {
+  const store = new Map<string, string>(Object.entries(initial));
+  return {
+    getItem: (key) => store.get(key) ?? null,
+    setItem: (key, value) => {
+      store.set(key, value);
+    },
+    removeItem: (key) => {
+      store.delete(key);
+    },
+  };
+}
+
+function makeAppData(lastModified: string, cardName?: string): AppData {
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    lastModified,
+    cards: cardName
+      ? [
+          {
+            id: 'card-demo-1',
+            name: cardName,
+            issuer: 'Demo Bank',
+            nickname: '0000',
+            annualFee: 250,
+            anniversaryDate: '05-01',
+            color: '#1e293b',
+            archived: false,
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ]
+      : [],
+    benefits: [],
+    benefitRecords: {},
+    vouchers: [],
+  };
+}
+
+function createJsonResponse(body: unknown, status: number = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+afterEach(() => {
+  clearInMemoryGoogleToken();
+  delete (globalThis as { google?: unknown }).google;
+  vi.restoreAllMocks();
+});
+
+describe('googleDriveSync security isolation & config', () => {
+  it('never persists access_token into cardperk:gdrive-sync-config and isolates from AppData', () => {
+    const storage = createMemoryStorage();
+    const sneakyConfig = {
+      fileId: '  drive-file-001  ',
+      autoSync: true,
+      lastSyncedAt: '2026-12-13T10:00:00.000Z',
+      lastSyncedDirection: 'push' as const,
+      lastSyncedHash: '0123456789abcdef',
+      customClientId: '  12345-demo.apps.googleusercontent.com  ',
+      access_token: 'ya29.synthetic_secret_token',
+      accessToken: 'ya29.synthetic_secret_token_2',
+      token: 'ya29.synthetic_secret_token_3',
+    };
+
+    saveGoogleDriveConfig(sneakyConfig as unknown as GoogleDriveSyncConfig, storage);
+
+    expect(storage.getItem(STORAGE_KEY)).toBeNull();
+    const rawSaved = storage.getItem(GOOGLE_DRIVE_CONFIG_STORAGE_KEY);
+    expect(rawSaved).not.toBeNull();
+    expect(rawSaved).not.toContain('ya29.synthetic_secret_token');
+    expect(rawSaved).not.toContain('access_token');
+    expect(rawSaved).not.toContain('accessToken');
+
+    expect(loadGoogleDriveConfig(storage)).toEqual({
+      fileId: 'drive-file-001',
+      autoSync: true,
+      lastSyncedAt: '2026-12-13T10:00:00.000Z',
+      lastSyncedDirection: 'push',
+      lastSyncedHash: '0123456789abcdef',
+      customClientId: '12345-demo.apps.googleusercontent.com',
+    });
+
+    expect(clearGoogleDriveConfig(storage)).toBe(true);
+    expect(loadGoogleDriveConfig(storage)).toEqual(createEmptyGoogleDriveConfig());
+  });
+
+  it('recovers safely when localStorage contains malformed JSON or throws', () => {
+    const brokenStorage = createMemoryStorage({
+      [GOOGLE_DRIVE_CONFIG_STORAGE_KEY]: '{invalid-json',
+    });
+    expect(loadGoogleDriveConfig(brokenStorage)).toEqual(createEmptyGoogleDriveConfig());
+
+    const throwingStorage: StorageLike = {
+      getItem: () => {
+        throw new Error('QuotaExceeded');
+      },
+      setItem: () => {
+        throw new Error('QuotaExceeded');
+      },
+      removeItem: () => {
+        throw new Error('QuotaExceeded');
+      },
+    };
+    expect(loadGoogleDriveConfig(throwingStorage)).toEqual(createEmptyGoogleDriveConfig());
+    expect(saveGoogleDriveConfig(createEmptyGoogleDriveConfig(), throwingStorage)).toBe(false);
+    expect(clearGoogleDriveConfig(throwingStorage)).toBe(false);
+  });
+
+  it('prioritizes customClientId over env VITE_GOOGLE_CLIENT_ID', () => {
+    expect(
+      resolveGoogleClientId({ customClientId: '  custom-client-id  ' }, 'env-client-id'),
+    ).toBe('custom-client-id');
+    expect(resolveGoogleClientId({ customClientId: '   ' }, '  env-client-id  ')).toBe(
+      'env-client-id',
+    );
+    expect(resolveGoogleClientId(undefined, '')).toBe('');
+  });
+
+  it('keeps access token strictly in memory and invalidates when <60s remaining', () => {
+    const now = 1_700_000_000_000;
+    setInMemoryGoogleToken('ya29.demo_memory_token', now + 120_000);
+
+    expect(isGoogleTokenValid(now)).toBe(true);
+    expect(getGoogleAccessToken(now + 59_000)).toBe('ya29.demo_memory_token');
+    // At 60s remaining (within buffer), token is treated as expired and cleared.
+    expect(getGoogleAccessToken(now + 60_000)).toBeNull();
+    expect(isGoogleTokenValid(now + 60_000)).toBe(false);
+  });
+});
+
+describe('googleDriveSync GIS OAuth helpers', () => {
+  it('requests drive.appdata token, supports silent/consent prompts, and revokes cleanly', async () => {
+    const requestSpy = vi.fn();
+    const revokeSpy = vi.fn((_token: string, done?: () => void) => {
+      done?.();
+    });
+
+    const mockOAuth2: GisOAuth2Namespace = {
+      initTokenClient: vi.fn((config) => ({
+        requestAccessToken: (override?: { prompt?: string; hint?: string }) => {
+          requestSpy(config.client_id, config.scope, override?.prompt);
+          config.callback({
+            access_token: 'ya29.gis_synthetic_token',
+            expires_in: 3600,
+            scope: GOOGLE_DRIVE_APPDATA_SCOPE,
+          });
+        },
+      })),
+      revoke: revokeSpy,
+    };
+
+    (globalThis as { google?: unknown }).google = { accounts: { oauth2: mockOAuth2 } };
+
+    const nowMs = 1_700_000_000_000;
+    const authRes = await requestGoogleAccessToken('demo-client-id.apps.googleusercontent.com', {
+      prompt: '',
+      nowMs,
+    });
+
+    expect(authRes).toEqual({
+      ok: true,
+      accessToken: 'ya29.gis_synthetic_token',
+      expiresAt: nowMs + 3600 * 1000,
+    });
+    expect(requestSpy).toHaveBeenCalledWith(
+      'demo-client-id.apps.googleusercontent.com',
+      GOOGLE_DRIVE_APPDATA_SCOPE,
+      '',
+    );
+    expect(getGoogleAccessToken(nowMs)).toBe('ya29.gis_synthetic_token');
+
+    await revokeGoogleAccessToken();
+    expect(revokeSpy).toHaveBeenCalledTimes(1);
+    expect(revokeSpy.mock.calls[0]?.[0]).toBe('ya29.gis_synthetic_token');
+    expect(getGoogleAccessToken(nowMs)).toBeNull();
+  });
+
+  it('returns clear Chinese errors when popup is blocked or closed by user', async () => {
+    const makePopupErrorOAuth = (type: 'popup_failed_to_open' | 'popup_closed'): GisOAuth2Namespace => ({
+      initTokenClient: (config) => ({
+        requestAccessToken: () => {
+          config.error_callback?.({ type });
+        },
+      }),
+      revoke: vi.fn(),
+    });
+
+    (globalThis as { google?: unknown }).google = {
+      accounts: { oauth2: makePopupErrorOAuth('popup_failed_to_open') },
+    };
+    const blockedRes = await requestGoogleAccessToken('demo-client-id');
+    expect(blockedRes.ok).toBe(false);
+    if (!blockedRes.ok) {
+      expect(blockedRes.error).toContain('弹窗');
+    }
+
+    (globalThis as { google?: unknown }).google = {
+      accounts: { oauth2: makePopupErrorOAuth('popup_closed') },
+    };
+    const closedRes = await requestGoogleAccessToken('demo-client-id');
+    expect(closedRes.ok).toBe(false);
+    if (!closedRes.ok) {
+      expect(closedRes.error).toContain('关闭');
+    }
+  });
+});
+
+describe('googleDriveSync Drive API v3 operations (mocked fetch)', () => {
+  it('1. creates cardperk-data.json via multipart upload when appDataFolder is empty and saves fileId without leaking token', async () => {
+    const storage = createMemoryStorage();
+    const localData = makeAppData('2026-12-13T10:00:00.000Z', 'Sample Travel Card');
+    const secretToken = 'ya29.synthetic_never_persist_me';
+
+    const mockFetch = vi
+      .fn<typeof fetch>()
+      // List files in appDataFolder -> empty
+      .mockResolvedValueOnce(createJsonResponse({ files: [] }))
+      // Multipart create -> returns newly created fileId
+      .mockResolvedValueOnce(
+        createJsonResponse({
+          id: 'created-appdata-file-id',
+          modifiedTime: '2026-12-13T10:01:00.000Z',
+        }),
+      );
+
+    const res = await pushToGoogleDrive(
+      secretToken,
+      createEmptyGoogleDriveConfig(),
+      localData,
+      {
+        fetchImpl: mockFetch,
+        storage,
+        now: '2026-12-13T10:01:00.000Z',
+      },
+    );
+
+    expect(res.status).toBe('pushed');
+    if (res.status === 'pushed') {
+      expect(res.created).toBe(true);
+      expect(res.fileId).toBe('created-appdata-file-id');
+      expect(res.contentHash).toBe(computeAppDataContentHash(localData));
+    }
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    const [listUrl, listInit] = mockFetch.mock.calls[0]!;
+    expect(String(listUrl)).toContain('spaces=appDataFolder');
+    expect(String(listUrl)).toContain(encodeURIComponent(GOOGLE_DRIVE_DATA_FILENAME));
+    expect(listInit?.method).toBe('GET');
+
+    const [createUrl, createInit] = mockFetch.mock.calls[1]!;
+    expect(String(createUrl)).toBe(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime',
+    );
+    expect(createInit?.method).toBe('POST');
+    const bodyStr = String(createInit?.body);
+    expect(bodyStr).toContain('"parents":["appDataFolder"]');
+    expect(bodyStr).toContain(`"name":"${GOOGLE_DRIVE_DATA_FILENAME}"`);
+    expect(bodyStr).toContain('Sample Travel Card');
+    expect(bodyStr).not.toContain(secretToken);
+
+    // Saved config contains fileId and lastSyncedHash, NEVER access_token.
+    const savedRaw = storage.getItem(GOOGLE_DRIVE_CONFIG_STORAGE_KEY);
+    expect(savedRaw).not.toBeNull();
+    expect(savedRaw).not.toContain(secretToken);
+    const savedConfig = loadGoogleDriveConfig(storage);
+    expect(savedConfig.fileId).toBe('created-appdata-file-id');
+    expect(savedConfig.lastSyncedDirection).toBe('create');
+    expect(savedConfig.lastSyncedHash).toBe(computeAppDataContentHash(localData));
+  });
+
+  it('2. updates existing file via PATCH media upload and recovers automatically when cached fileId returns 404', async () => {
+    const storage = createMemoryStorage();
+    const remoteOlder = makeAppData('2026-12-10T09:00:00.000Z', 'Older Cloud Card');
+    const localNewer = makeAppData('2026-12-13T11:00:00.000Z', 'Newer Local Card');
+
+    // Case A: normal PATCH update using cached fileId
+    const patchFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(remoteOlder), { status: 200 }))
+      .mockResolvedValueOnce(
+        createJsonResponse({
+          id: 'existing-file-123',
+          modifiedTime: '2026-12-13T11:01:00.000Z',
+        }),
+      );
+
+    const updated = await pushToGoogleDrive(
+      'ya29.demo_token',
+      { ...createEmptyGoogleDriveConfig(), fileId: 'existing-file-123' },
+      localNewer,
+      {
+        fetchImpl: patchFetch,
+        storage,
+        now: '2026-12-13T11:01:00.000Z',
+      },
+    );
+
+    expect(updated.status).toBe('pushed');
+    expect(patchFetch).toHaveBeenCalledTimes(2);
+    expect(String(patchFetch.mock.calls[0]?.[0])).toBe(
+      'https://www.googleapis.com/drive/v3/files/existing-file-123?alt=media',
+    );
+    expect(String(patchFetch.mock.calls[1]?.[0])).toBe(
+      'https://www.googleapis.com/upload/drive/v3/files/existing-file-123?uploadType=media&fields=id,modifiedTime',
+    );
+    expect(patchFetch.mock.calls[1]?.[1]?.method).toBe('PATCH');
+
+    // Case B: cached fileId returns 404 -> clears fileId, re-queries, and creates new file when missing
+    const recoverStorage = createMemoryStorage();
+    saveGoogleDriveConfig(
+      { ...createEmptyGoogleDriveConfig(), fileId: 'stale-deleted-file-id' },
+      recoverStorage,
+    );
+
+    const recoverFetch = vi
+      .fn<typeof fetch>()
+      // Direct GET with stale fileId -> 404
+      .mockResolvedValueOnce(createJsonResponse({ error: { message: 'File not found' } }, 404))
+      // List query in appDataFolder -> empty
+      .mockResolvedValueOnce(createJsonResponse({ files: [] }))
+      // Multipart create -> fresh fileId
+      .mockResolvedValueOnce(
+        createJsonResponse({
+          id: 'recovered-new-file-id',
+          modifiedTime: '2026-12-13T11:05:00.000Z',
+        }),
+      );
+
+    const recovered = await pushToGoogleDrive(
+      'ya29.demo_token',
+      loadGoogleDriveConfig(recoverStorage),
+      localNewer,
+      {
+        fetchImpl: recoverFetch,
+        storage: recoverStorage,
+        now: '2026-12-13T11:05:00.000Z',
+      },
+    );
+
+    expect(recovered.status).toBe('pushed');
+    if (recovered.status === 'pushed') {
+      expect(recovered.created).toBe(true);
+      expect(recovered.fileId).toBe('recovered-new-file-id');
+    }
+    expect(loadGoogleDriveConfig(recoverStorage).fileId).toBe('recovered-new-file-id');
+  });
+
+  it('3. pulls remote data with strict Schema validation and clears memory token on 401', async () => {
+    const storage = createMemoryStorage();
+    const localOlder = makeAppData('2026-12-10T09:00:00.000Z', 'Old Local');
+    const remoteNewer = makeAppData('2026-12-13T12:00:00.000Z', 'Fresh Cloud');
+
+    // Valid pull (discovers latest fileId from list query)
+    const pullFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        createJsonResponse({
+          files: [
+            { id: 'latest-drive-file', name: GOOGLE_DRIVE_DATA_FILENAME, modifiedTime: '2026-12-13T12:00:00.000Z' },
+            { id: 'older-drive-file', name: GOOGLE_DRIVE_DATA_FILENAME, modifiedTime: '2026-12-10T00:00:00.000Z' },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(remoteNewer), { status: 200 }));
+
+    const pulled = await pullFromGoogleDrive(
+      'ya29.demo_token',
+      createEmptyGoogleDriveConfig(),
+      localOlder,
+      {
+        fetchImpl: pullFetch,
+        storage,
+        now: '2026-12-13T12:05:00.000Z',
+      },
+    );
+
+    expect(pulled.status).toBe('pulled');
+    if (pulled.status === 'pulled') {
+      expect(pulled.data).toEqual(remoteNewer);
+      expect(pulled.fileId).toBe('latest-drive-file');
+    }
+    expect(loadGoogleDriveConfig(storage).fileId).toBe('latest-drive-file');
+
+    // Invalid JSON / schema violation fails safely
+    const invalidJsonFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('{"schemaVersion": 999, "cards": "corrupted"}', { status: 200 }));
+
+    const invalidRes = await pullFromGoogleDrive(
+      'ya29.demo_token',
+      { ...createEmptyGoogleDriveConfig(), fileId: 'latest-drive-file' },
+      localOlder,
+      { fetchImpl: invalidJsonFetch, storage },
+    );
+
+    expect(invalidRes.status).toBe('error');
+    if (invalidRes.status === 'error') {
+      expect(invalidRes.error).toContain('校验失败');
+    }
+
+    // 401 unauthorized clears in-memory token and returns auth-expired
+    const futureMs = Date.now() + 3_600_000;
+    setInMemoryGoogleToken('ya29.will_be_revoked', futureMs);
+    expect(isGoogleTokenValid()).toBe(true);
+
+    const unauthorizedFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(createJsonResponse({ error: { message: 'Invalid Credentials' } }, 401));
+
+    const authExpiredRes = await pullFromGoogleDrive(
+      'ya29.will_be_revoked',
+      { ...createEmptyGoogleDriveConfig(), fileId: 'latest-drive-file' },
+      localOlder,
+      { fetchImpl: unauthorizedFetch, storage },
+    );
+
+    expect(authExpiredRes.status).toBe('auth-expired');
+    if (authExpiredRes.status === 'auth-expired') {
+      expect(authExpiredRes.statusCode).toBe(401);
+    }
+    expect(isGoogleTokenValid()).toBe(false);
+  });
+
+  it('4. detects push/pull conflicts without overwriting and supports explicit force override', async () => {
+    const storage = createMemoryStorage();
+    const localOlder = makeAppData('2026-12-10T09:00:00.000Z', 'Local Older Card');
+    const remoteNewer = makeAppData('2026-12-13T14:00:00.000Z', 'Remote Newer Card');
+
+    // Push blocked when remote is newer -> only 1 GET, zero PATCH/POST
+    const pushConflictFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(remoteNewer), { status: 200 }));
+
+    const pushConflict = await pushToGoogleDrive(
+      'ya29.demo_token',
+      { ...createEmptyGoogleDriveConfig(), fileId: 'file-conflict-1' },
+      localOlder,
+      { fetchImpl: pushConflictFetch, storage },
+    );
+
+    expect(pushConflict.status).toBe('conflict');
+    if (pushConflict.status === 'conflict') {
+      expect(pushConflict.conflict.reason).toBe('remote-newer');
+      expect(pushConflict.remoteData).toEqual(remoteNewer);
+    }
+    expect(pushConflictFetch).toHaveBeenCalledTimes(1);
+    expect(pushConflictFetch.mock.calls[0]?.[1]?.method).toBe('GET');
+
+    // Pull blocked when local is newer
+    const pullConflictFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(localOlder), { status: 200 }));
+
+    const pullConflict = await pullFromGoogleDrive(
+      'ya29.demo_token',
+      { ...createEmptyGoogleDriveConfig(), fileId: 'file-conflict-1' },
+      remoteNewer,
+      { fetchImpl: pullConflictFetch, storage },
+    );
+
+    expect(pullConflict.status).toBe('conflict');
+    if (pullConflict.status === 'conflict') {
+      expect(pullConflict.conflict.reason).toBe('local-newer');
+    }
+
+    // Same timestamp with diverged content triggers conflict
+    const divergedA = makeAppData('2026-12-13T15:00:00.000Z', 'Diverged Card A');
+    const divergedB = makeAppData('2026-12-13T15:00:00.000Z', 'Diverged Card B');
+    const divergedFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(divergedB), { status: 200 }));
+
+    const divergedRes = await pushToGoogleDrive(
+      'ya29.demo_token',
+      { ...createEmptyGoogleDriveConfig(), fileId: 'file-conflict-1' },
+      divergedA,
+      { fetchImpl: divergedFetch, storage },
+    );
+
+    expect(divergedRes.status).toBe('conflict');
+    if (divergedRes.status === 'conflict') {
+      expect(divergedRes.conflict.reason).toBe('diverged-same-timestamp');
+    }
+
+    // Explicit force push bypasses GET check and issues PATCH directly
+    const forceFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(createJsonResponse({ id: 'file-conflict-1' }));
+
+    const forced = await pushToGoogleDrive(
+      'ya29.demo_token',
+      { ...createEmptyGoogleDriveConfig(), fileId: 'file-conflict-1' },
+      localOlder,
+      {
+        fetchImpl: forceFetch,
+        storage,
+        force: true,
+        now: '2026-12-13T16:00:00.000Z',
+      },
+    );
+
+    expect(forced.status).toBe('pushed');
+    expect(forceFetch).toHaveBeenCalledTimes(1);
+    expect(forceFetch.mock.calls[0]?.[1]?.method).toBe('PATCH');
+  });
+});
