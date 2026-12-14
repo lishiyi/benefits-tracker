@@ -196,4 +196,93 @@ describe('syncAppDataWithPresets', () => {
     expect(result.changed).toBe(false);
     expect(result.data).toBe(initial);
   });
+
+  it('updates benefit category in place (e.g. 旅行 -> 机票) while preserving Benefit.id and redemption records', () => {
+    const airlinePresets: readonly CardPreset[] = [
+      {
+        id: 'preset-sample-air',
+        name: 'Sample Airline Card',
+        issuer: 'Sample Bank',
+        bankGroup: 'amex',
+        category: 'airline',
+        tagline: 'Synthetic airline card',
+        annualFee: 500,
+        color: '#0369a1',
+        benefits: [
+          {
+            id: 'sample-air-fee',
+            title: '年度航司杂费报销',
+            category: '机票',
+            amount: 200,
+            currency: 'USD',
+            frequency: 'annual-calendar',
+          },
+        ],
+      },
+    ];
+
+    const recordKey = makeBenefitRecordKey('ben-user-air-1', '2026');
+    const initial: AppData = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      lastModified: '2026-01-01T00:00:00.000Z',
+      cards: [
+        {
+          id: 'card-air-1',
+          name: 'Sample Airline Card',
+          issuer: 'Sample Bank',
+          nickname: '0000',
+          annualFee: 500,
+          anniversaryDate: '01-15',
+          color: '#0369a1',
+          archived: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          presetId: 'preset-sample-air',
+        },
+      ],
+      benefits: [
+        {
+          id: 'ben-user-air-1',
+          cardId: 'card-air-1',
+          title: '年度航司杂费报销',
+          category: '旅行',
+          amount: 200,
+          currency: 'USD',
+          frequency: 'annual-calendar',
+          presetBenefitId: 'sample-air-fee',
+        },
+      ],
+      benefitRecords: {
+        [recordKey]: {
+          benefitId: 'ben-user-air-1',
+          cycleKey: '2026',
+          usedAmount: 120,
+          skipped: false,
+          updatedAt: '2026-05-01T00:00:00.000Z',
+        },
+      },
+      vouchers: [],
+    };
+
+    const synced = syncAppDataWithPresets(initial, airlinePresets, {
+      now: '2026-12-14T00:00:00.000Z',
+    });
+
+    expect(synced.changed).toBe(true);
+    expect(synced.totalUpdated).toBe(1);
+    expect(synced.totalAdded).toBe(0);
+    expect(synced.totalRemoved).toBe(0);
+    expect(synced.data.benefits[0]).toMatchObject({
+      id: 'ben-user-air-1',
+      category: '机票',
+      presetBenefitId: 'sample-air-fee',
+    });
+    expect(synced.data.benefitRecords[recordKey]).toEqual(initial.benefitRecords[recordKey]);
+
+    // Idempotent on second run
+    const secondRun = syncAppDataWithPresets(synced.data, airlinePresets, {
+      now: '2026-12-15T00:00:00.000Z',
+    });
+    expect(secondRun.changed).toBe(false);
+    expect(secondRun.data).toBe(synced.data);
+  });
 });

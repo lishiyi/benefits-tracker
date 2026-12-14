@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BENEFIT_CATEGORIES } from '../utils/benefitCategories';
 import { CARD_COLOR_SWATCHES, CARD_PRESETS } from './cardPresets';
 
 describe('cardPresets catalog', () => {
@@ -24,6 +25,15 @@ describe('cardPresets catalog', () => {
     const swatchHexSet = new Set(CARD_COLOR_SWATCHES.map((s) => s.hex.toLowerCase()));
     for (const preset of CARD_PRESETS) {
       expect(swatchHexSet.has(preset.color.toLowerCase())).toBe(true);
+    }
+  });
+
+  it('assigns every preset benefit a valid canonical category from BENEFIT_CATEGORIES', () => {
+    const validCategories = new Set<string>(BENEFIT_CATEGORIES.map((c) => c.key));
+    for (const preset of CARD_PRESETS) {
+      for (const benefit of preset.benefits) {
+        expect(validCategories.has(benefit.category)).toBe(true);
+      }
     }
   });
 });

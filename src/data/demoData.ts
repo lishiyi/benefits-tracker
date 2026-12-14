@@ -105,7 +105,7 @@ export function createDemoAppData(today: DateInput = new Date()): AppData {
       id: 'demo-ben-airline-fee',
       cardId: 'demo-card-platinum',
       title: '年度航司杂费报销',
-      category: '旅行',
+      category: '机票',
       amount: 200,
       currency: 'USD',
       frequency: 'annual-calendar',

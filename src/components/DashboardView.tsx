@@ -10,16 +10,21 @@ import {
 } from 'lucide-react';
 import {
   buildDashboardSnapshot,
+  getRadarItemCategory,
   type BenefitRadarItem,
   type RadarItem,
   type RadarStatusFilter,
   type VoucherRadarItem,
 } from '../engine/dashboardEngine';
 import { useAppStore } from '../store/useAppStore';
+import {
+  BENEFIT_CATEGORIES,
+  type BenefitCategoryKey,
+} from '../utils/benefitCategories';
 import { formatMoney } from '../utils/formatters';
 import { KpiBar } from './KpiBar';
 import { PartialRedeemModal } from './PartialRedeemModal';
-import { RadarFilterBar } from './RadarFilterBar';
+import { RadarFilterBar, type RadarGroupBy } from './RadarFilterBar';
 import { RadarItemCard } from './RadarItemCard';
 
 export type UrgencySectionKey = 'urgent' | 'warning' | 'normal';
@@ -35,6 +40,7 @@ interface UrgencySectionConfig {
 const VALID_URGENCY_KEYS: readonly UrgencySectionKey[] = ['urgent', 'warning', 'normal'];
 
 export const COLLAPSED_SECTIONS_STORAGE_KEY = 'cardperk:radar-collapsed-sections';
+export const RADAR_GROUP_BY_STORAGE_KEY = 'cardperk:radar-group-by';
 
 export function readCollapsedSections(
   storage?: Pick<Storage, 'getItem'>,
@@ -76,6 +82,33 @@ export function writeCollapsedSections(
   }
 }
 
+export function readRadarGroupBy(
+  storage?: Pick<Storage, 'getItem'>,
+): RadarGroupBy {
+  try {
+    const store = storage ?? window.localStorage;
+    const raw = store.getItem(RADAR_GROUP_BY_STORAGE_KEY);
+    if (raw === 'category' || raw === 'urgency') {
+      return raw;
+    }
+    return 'urgency';
+  } catch {
+    return 'urgency';
+  }
+}
+
+export function writeRadarGroupBy(
+  groupBy: RadarGroupBy,
+  storage?: Pick<Storage, 'setItem'>,
+): void {
+  try {
+    const store = storage ?? window.localStorage;
+    store.setItem(RADAR_GROUP_BY_STORAGE_KEY, groupBy);
+  } catch {
+    // Ignore storage errors (e.g. private mode or quota exceeded).
+  }
+}
+
 export function computeSectionSubtotal(items: readonly RadarItem[]): number {
   const total = items.reduce(
     (sum, item) => sum + (item.kind === 'benefit' ? item.remainingAmount : item.voucher.value),
@@ -84,12 +117,13 @@ export function computeSectionSubtotal(items: readonly RadarItem[]): number {
   return Math.round(total * 100) / 100;
 }
 
-export function isSectionCollapsed(
-  key: UrgencySectionKey,
-  collapsedSections: readonly UrgencySectionKey[],
+export function isSectionCollapsed<T extends string>(
+  key: T,
+  collapsedSections: readonly T[],
   effectiveCardId: string,
+  selectedCategory: string = 'all',
 ): boolean {
-  if (effectiveCardId !== 'all') {
+  if (effectiveCardId !== 'all' || selectedCategory !== 'all') {
     return false;
   }
   return collapsedSections.includes(key);
@@ -135,20 +169,24 @@ export function DashboardView() {
 
   const [selectedCardId, setSelectedCardId] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<RadarStatusFilter>('all');
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [groupBy, setGroupBy] = useState<RadarGroupBy>(() => readRadarGroupBy());
   const [resolvedExpanded, setResolvedExpanded] = useState<boolean>(false);
   const [partialTarget, setPartialTarget] = useState<BenefitRadarItem | null>(null);
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<UrgencySectionKey[]>(() =>
     readCollapsedSections(),
   );
+  const [collapsedCategories, setCollapsedCategories] = useState<BenefitCategoryKey[]>([]);
 
   const snapshot = useMemo(
     () =>
       buildDashboardSnapshot(data, new Date(), {
         cardId: selectedCardId,
         status: statusFilter,
+        category: selectedCategory,
       }),
-    [data, selectedCardId, statusFilter],
+    [data, selectedCardId, statusFilter, selectedCategory],
   );
 
   // Reset card filter if selected card was removed/cleared.
@@ -157,13 +195,45 @@ export function DashboardView() {
       ? selectedCardId
       : 'all';
 
+  const isFilteredByCardOrCategory =
+    effectiveCardId !== 'all' || selectedCategory !== 'all';
+
+  // Group active items by canonical category order when `groupBy === 'category'`.
+  // Concatenating urgent -> warning -> normal preserves ascending `daysRemaining` order within each group.
+  const activeCategoryGroups = useMemo(() => {
+    const grouped = new Map<BenefitCategoryKey, RadarItem[]>();
+    const orderedActive = [
+      ...snapshot.activeGroups.urgent,
+      ...snapshot.activeGroups.warning,
+      ...snapshot.activeGroups.normal,
+    ];
+    for (const item of orderedActive) {
+      const key = getRadarItemCategory(item);
+      const list = grouped.get(key);
+      if (list) {
+        list.push(item);
+      } else {
+        grouped.set(key, [item]);
+      }
+    }
+    return BENEFIT_CATEGORIES.map((meta) => ({
+      meta,
+      items: grouped.get(meta.key) ?? [],
+    })).filter((group) => group.items.length > 0);
+  }, [snapshot.activeGroups]);
+
   const isPortfolioEmpty =
     snapshot.activeCards.length === 0 &&
     data.benefits.length === 0 &&
     data.vouchers.length === 0;
 
+  const handleGroupByChange = (next: RadarGroupBy) => {
+    setGroupBy(next);
+    writeRadarGroupBy(next);
+  };
+
   const handleToggleSection = (key: UrgencySectionKey) => {
-    if (effectiveCardId !== 'all') {
+    if (isFilteredByCardOrCategory) {
       return;
     }
     setCollapsedSections((prev) => {
@@ -171,6 +241,15 @@ export function DashboardView() {
       writeCollapsedSections(next);
       return next;
     });
+  };
+
+  const handleToggleCategorySection = (key: BenefitCategoryKey) => {
+    if (isFilteredByCardOrCategory) {
+      return;
+    }
+    setCollapsedCategories((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
   };
 
   const handleToggleItemExpand = (itemId: string) => {
@@ -256,6 +335,7 @@ export function DashboardView() {
             onClick={() => {
               setSelectedCardId('all');
               setStatusFilter('all');
+              setSelectedCategory('all');
               clearAllData();
             }}
             className="inline-flex items-center gap-1 font-medium text-rose-600 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300"
@@ -276,9 +356,14 @@ export function DashboardView() {
         onCardChange={setSelectedCardId}
         statusFilter={statusFilter}
         onStatusChange={setStatusFilter}
+        availableCategories={snapshot.availableCategories}
+        selectedCategory={selectedCategory}
+        onCategoryChange={setSelectedCategory}
+        groupBy={groupBy}
+        onGroupByChange={handleGroupByChange}
       />
 
-      {/* Active Urgency Groups */}
+      {/* Active Items (Grouped by Urgency or Category) */}
       {statusFilter !== 'completed' && (
         <div className="space-y-3.5">
           {snapshot.totalActiveCount === 0 ? (
@@ -291,9 +376,75 @@ export function DashboardView() {
                 当前筛选下没有待核销项目
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                本周期所有相关福利均已处理完毕，干得漂亮。
+                {selectedCategory !== 'all'
+                  ? `「${selectedCategory}」分类下暂无待核销项，可切换回全部类型查看。`
+                  : '本周期所有相关福利均已处理完毕，干得漂亮。'}
               </p>
+              {selectedCategory !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory('all')}
+                  className="mt-3 inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                >
+                  切回全部类型
+                </button>
+              )}
             </div>
+          ) : groupBy === 'category' ? (
+            activeCategoryGroups.map(({ meta, items }) => {
+              const Icon = meta.icon;
+              const collapsed = isSectionCollapsed(
+                meta.key,
+                collapsedCategories,
+                effectiveCardId,
+                selectedCategory,
+              );
+              const subtotal = computeSectionSubtotal(items);
+
+              return (
+                <section key={meta.key} aria-label={meta.label} className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleCategorySection(meta.key)}
+                    aria-expanded={!collapsed}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 dark:focus-visible:ring-slate-600 ${
+                      isFilteredByCardOrCategory
+                        ? 'cursor-default'
+                        : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      {collapsed ? (
+                        <ChevronRight
+                          className="h-4 w-4 shrink-0 text-slate-400 dark:text-slate-500"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <ChevronDown
+                          className="h-4 w-4 shrink-0 text-slate-400 dark:text-slate-500"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span
+                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md ${meta.iconContainerClass}`}
+                      >
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      </span>
+                      <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                        {meta.label}
+                      </h2>
+                    </span>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${meta.badgeClass}`}
+                    >
+                      {formatMoney(subtotal)} · {items.length} 项
+                    </span>
+                  </button>
+
+                  {!collapsed && <div className="space-y-2">{items.map(renderItem)}</div>}
+                </section>
+              );
+            })
           ) : (
             URGENCY_SECTIONS.map((section) => {
               const items = snapshot.activeGroups[section.key];
@@ -304,9 +455,9 @@ export function DashboardView() {
                 section.key,
                 collapsedSections,
                 effectiveCardId,
+                selectedCategory,
               );
               const subtotal = computeSectionSubtotal(items);
-              const isCardFiltered = effectiveCardId !== 'all';
 
               return (
                 <section key={section.key} aria-label={section.title} className="space-y-2">
@@ -315,7 +466,7 @@ export function DashboardView() {
                     onClick={() => handleToggleSection(section.key)}
                     aria-expanded={!collapsed}
                     className={`flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 dark:focus-visible:ring-slate-600 ${
-                      isCardFiltered
+                      isFilteredByCardOrCategory
                         ? 'cursor-default'
                         : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
                     }`}
@@ -396,6 +547,15 @@ export function DashboardView() {
           <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
             本周期暂无已完成或已跳过的项目
           </p>
+          {selectedCategory !== 'all' && (
+            <button
+              type="button"
+              onClick={() => setSelectedCategory('all')}
+              className="mt-3 inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              切回全部类型
+            </button>
+          )}
         </div>
       )}
 

@@ -1,4 +1,5 @@
 import type { BenefitFrequency } from '../types/models';
+import type { BenefitCategoryKey } from '../utils/benefitCategories';
 
 export type PresetCategory = 'travel' | 'hotel' | 'dining' | 'airline' | 'cashback';
 
@@ -7,7 +8,7 @@ export type PresetBankGroup = 'amex' | 'chase' | 'citi' | 'capital-one';
 export interface BenefitPreset {
   id: string;
   title: string;
-  category: string;
+  category: BenefitCategoryKey;
   amount: number;
   currency: string;
   frequency: BenefitFrequency;
@@ -166,7 +167,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'amex-plat-airline',
         title: '年度航司杂费报销',
-        category: '旅行',
+        category: '机票',
         amount: 200,
         currency: 'USD',
         frequency: 'annual-calendar',
@@ -335,7 +336,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'aspire-flight',
         title: '季度机票消费报销',
-        category: '旅行',
+        category: '机票',
         amount: 50,
         currency: 'USD',
         frequency: 'quarterly',
@@ -704,7 +705,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'uc-jsx',
         title: 'JSX 航司年度报销',
-        category: '旅行',
+        category: '机票',
         amount: 200,
         currency: 'USD',
         frequency: 'annual-cardmember',
@@ -734,7 +735,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'uq-travelbank',
         title: 'United TravelBank 年度额度',
-        category: '旅行',
+        category: '机票',
         amount: 200,
         currency: 'USD',
         frequency: 'annual-cardmember',
@@ -770,7 +771,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'uq-jsx',
         title: 'JSX 航司年度报销',
-        category: '旅行',
+        category: '机票',
         amount: 150,
         currency: 'USD',
         frequency: 'annual-cardmember',
@@ -827,7 +828,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'ue-jsx',
         title: 'JSX 航司年度报销',
-        category: '旅行',
+        category: '机票',
         amount: 100,
         currency: 'USD',
         frequency: 'annual-cardmember',
@@ -866,7 +867,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'ihg-ps-airline',
         title: '年度航司直订机票报销',
-        category: '旅行',
+        category: '机票',
         amount: 200,
         currency: 'USD',
         frequency: 'annual-calendar',
@@ -875,7 +876,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'ihg-ps-travelbank',
         title: 'United TravelBank 半年度额度',
-        category: '旅行',
+        category: '机票',
         amount: 25,
         currency: 'USD',
         frequency: 'semi-annual',
@@ -932,7 +933,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'ihg-premier-airline',
         title: '年度航司报销',
-        category: '旅行',
+        category: '机票',
         amount: 100,
         currency: 'USD',
         frequency: 'annual-calendar',
@@ -974,7 +975,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'ritz-travel-credit',
         title: '年度航司杂费旅行报销',
-        category: '旅行',
+        category: '机票',
         amount: 300,
         currency: 'USD',
         frequency: 'annual-calendar',
@@ -1125,7 +1126,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'citi-aa-exec-inflight',
         title: 'AA 机上与贵宾厅消费报销',
-        category: '旅行',
+        category: '机票',
         amount: 100,
         currency: 'USD',
         frequency: 'annual-calendar',
@@ -1146,7 +1147,7 @@ export const CARD_PRESETS: readonly CardPreset[] = [
       {
         id: 'citi-aa-plat-inflight',
         title: 'AA 机上消费年度报销',
-        category: '旅行',
+        category: '机票',
         amount: 100,
         currency: 'USD',
         frequency: 'annual-calendar',

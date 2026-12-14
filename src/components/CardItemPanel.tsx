@@ -17,6 +17,7 @@ import {
 import type { CardPortfolioItem } from '../engine/cardRoiEngine';
 import type { BenefitRadarItem } from '../engine/dashboardEngine';
 import type { Benefit, Card, UrgencyLevel } from '../types/models';
+import { getBenefitCategoryMeta } from '../utils/benefitCategories';
 import {
   formatCountdownLabel,
   formatFrequencyLabel,
@@ -270,6 +271,8 @@ export function CardItemPanel({
               {benefitItems.map((benItem) => {
                 const isResolved = benItem.status === 'completed' || benItem.status === 'skipped';
                 const isSkipped = benItem.status === 'skipped';
+                const categoryMeta = getBenefitCategoryMeta(benItem.benefit.category);
+                const CategoryIcon = categoryMeta.icon;
 
                 return (
                   <div
@@ -286,8 +289,11 @@ export function CardItemPanel({
                           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                             {formatFrequencyLabel(benItem.benefit.frequency)}
                           </span>
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                            {benItem.benefit.category}
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${categoryMeta.badgeClass}`}
+                          >
+                            <CategoryIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            {categoryMeta.label}
                           </span>
                           {!isResolved ? (
                             <span

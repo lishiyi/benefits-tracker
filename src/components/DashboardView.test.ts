@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { BenefitRadarItem, VoucherRadarItem } from '../engine/dashboardEngine';
 import {
   COLLAPSED_SECTIONS_STORAGE_KEY,
+  RADAR_GROUP_BY_STORAGE_KEY,
   computeSectionSubtotal,
   isSectionCollapsed,
   readCollapsedSections,
+  readRadarGroupBy,
   writeCollapsedSections,
+  writeRadarGroupBy,
 } from './DashboardView';
 
 function createMockBenefitItem(remainingAmount: number): BenefitRadarItem {
@@ -117,11 +120,42 @@ describe('DashboardView radar helpers', () => {
     expect(() => writeCollapsedSections(['normal'], throwingStorage)).not.toThrow();
   });
 
-  it('ignores collapsed state when filtering by a single card', () => {
+  it('ignores collapsed state when filtering by a single card or specific category', () => {
     const collapsed = ['warning', 'normal'] as const;
     expect(isSectionCollapsed('warning', collapsed, 'all')).toBe(true);
     expect(isSectionCollapsed('urgent', collapsed, 'all')).toBe(false);
     expect(isSectionCollapsed('warning', collapsed, 'card-1')).toBe(false);
     expect(isSectionCollapsed('normal', collapsed, 'card-1')).toBe(false);
+    expect(isSectionCollapsed('warning', collapsed, 'all', '机票')).toBe(false);
+    expect(isSectionCollapsed('normal', collapsed, 'all', 'all')).toBe(true);
+  });
+
+  it('persists and reads radar groupBy mode defensively', () => {
+    const map = new Map<string, string>();
+    const mockStorage = {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        map.set(key, value);
+      },
+    };
+
+    expect(readRadarGroupBy(mockStorage)).toBe('urgency');
+    writeRadarGroupBy('category', mockStorage);
+    expect(map.get(RADAR_GROUP_BY_STORAGE_KEY)).toBe('category');
+    expect(readRadarGroupBy(mockStorage)).toBe('category');
+
+    map.set(RADAR_GROUP_BY_STORAGE_KEY, 'unknown-mode');
+    expect(readRadarGroupBy(mockStorage)).toBe('urgency');
+
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('quota');
+      },
+    };
+    expect(readRadarGroupBy(throwingStorage)).toBe('urgency');
+    expect(() => writeRadarGroupBy('category', throwingStorage)).not.toThrow();
   });
 });

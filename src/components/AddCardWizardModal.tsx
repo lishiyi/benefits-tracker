@@ -22,6 +22,7 @@ import {
 import { resolveCardPresetsForDate } from '../data/rotatingCategories';
 import { getDaysInMonth } from '../engine/cycleEngine';
 import type { BenefitDraft, CardDraft } from '../store/useAppStore';
+import { getBenefitCategoryMeta } from '../utils/benefitCategories';
 import { formatFrequencyLabel, formatMoney } from '../utils/formatters';
 
 export type WizardMode = 'preset' | 'custom';
@@ -627,6 +628,8 @@ export function AddCardWizardModal({
                       <div className="mt-2 space-y-1.5">
                         {selectedPreset.benefits.map((benefit) => {
                           const checked = selectedBenefitIds.has(benefit.id);
+                          const categoryMeta = getBenefitCategoryMeta(benefit.category);
+                          const CategoryIcon = categoryMeta.icon;
                           return (
                             <label
                               key={benefit.id}
@@ -654,6 +657,12 @@ export function AddCardWizardModal({
                                 <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                                   <span className="rounded bg-slate-200/70 px-1.5 py-0.2 font-medium text-slate-700 dark:bg-slate-700 dark:text-slate-200">
                                     {formatFrequencyLabel(benefit.frequency)}
+                                  </span>
+                                  <span
+                                    className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.2 font-medium ${categoryMeta.badgeClass}`}
+                                  >
+                                    <CategoryIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    {categoryMeta.label}
                                   </span>
                                   {benefit.notes && <span className="truncate">{benefit.notes}</span>}
                                 </div>

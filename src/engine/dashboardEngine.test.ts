@@ -208,5 +208,61 @@ describe('buildDashboardSnapshot', () => {
     expect(snapshot.activeGroups.warning.length).toBeGreaterThanOrEqual(1);
     expect(snapshot.activeGroups.normal.length).toBeGreaterThanOrEqual(1);
     expect(snapshot.resolvedItems.length).toBeGreaterThanOrEqual(2);
+    expect(snapshot.availableCategories).toContain('机票');
+  });
+
+  it('filters benefits and vouchers together by normalized category and exposes ordered availableCategories', () => {
+    const fixture = createFixtureData();
+    // Add an airline-credit voucher and a flight benefit to verify unified 机票 matching
+    fixture.vouchers.push({
+      id: 'vch-airline',
+      cardId: 'card-active',
+      title: 'Sample Airline Credit',
+      type: 'airline-credit',
+      value: 100,
+      currency: 'USD',
+      expirationDate: '2026-07-01', // 5 days -> urgent
+      status: 'active',
+    });
+    fixture.benefits[1]!.category = 'airline';
+
+    const full = buildDashboardSnapshot(fixture, '2026-06-26');
+    // Present categories: hotel (ben-completed + vch-warning), flight (ben-annual-normal + vch-airline),
+    // travel (ben-monthly-urgent), shopping (vch-used coupon), entertainment (ben-skipped)
+    expect(full.availableCategories).toEqual(['酒店', '机票', '旅行', '购物', '娱乐']);
+
+    // Filter by 酒店 -> matches active FNC voucher + completed hotel benefit
+    const hotelOnly = buildDashboardSnapshot(fixture, '2026-06-26', {
+      cardId: 'all',
+      status: 'all',
+      category: '酒店',
+    });
+    expect(hotelOnly.totalActiveCount).toBe(1);
+    expect(hotelOnly.activeGroups.warning[0]?.kind).toBe('voucher');
+    expect(hotelOnly.totalResolvedCount).toBe(1);
+    expect(hotelOnly.resolvedItems[0]?.kind).toBe('benefit');
+    // KPI stays portfolio-wide
+    expect(hotelOnly.kpi.annualRedeemedTotal).toBe(230);
+
+    // Filter by 机票 -> matches active airline benefit (normalized from 'airline') + active airline-credit voucher
+    const flightOnly = buildDashboardSnapshot(fixture, '2026-06-26', {
+      cardId: 'all',
+      status: 'all',
+      category: '机票',
+    });
+    expect(flightOnly.totalActiveCount).toBe(2);
+    expect(flightOnly.activeGroups.urgent[0]?.kind).toBe('voucher');
+    expect(flightOnly.activeGroups.normal[0]?.kind).toBe('benefit');
+    expect(flightOnly.totalResolvedCount).toBe(0);
+
+    // Filter by 购物 -> matches used coupon voucher
+    const shoppingOnly = buildDashboardSnapshot(fixture, '2026-06-26', {
+      cardId: 'all',
+      status: 'all',
+      category: '购物',
+    });
+    expect(shoppingOnly.totalActiveCount).toBe(0);
+    expect(shoppingOnly.totalResolvedCount).toBe(1);
+    expect(shoppingOnly.resolvedItems[0]?.kind).toBe('voucher');
   });
 });

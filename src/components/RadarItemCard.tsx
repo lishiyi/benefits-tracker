@@ -15,6 +15,10 @@ import type {
 } from '../engine/dashboardEngine';
 import type { UrgencyLevel } from '../types/models';
 import {
+  getBenefitCategoryMeta,
+  getVoucherCategoryKey,
+} from '../utils/benefitCategories';
+import {
   formatCountdownLabel,
   formatFrequencyLabel,
   formatMoney,
@@ -58,6 +62,9 @@ export function RadarItemCard({
 }: RadarItemCardProps) {
   if (item.kind === 'voucher') {
     const isUsed = item.status === 'used';
+    const categoryMeta = getBenefitCategoryMeta(getVoucherCategoryKey(item.voucher.type));
+    const CategoryIcon = categoryMeta.icon;
+
     return (
       <article
         className={`relative overflow-hidden rounded-xl border bg-white transition-colors dark:bg-slate-900 ${
@@ -76,76 +83,86 @@ export function RadarItemCard({
           type="button"
           onClick={onToggleExpand}
           aria-expanded={expanded}
-          className="block w-full py-2.5 pl-3.5 pr-3 text-left transition-colors hover:bg-slate-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-400 dark:hover:bg-slate-800/40 dark:focus-visible:ring-slate-600"
+          className="block w-full py-2.5 pl-3 pr-3 text-left transition-colors hover:bg-slate-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-400 dark:hover:bg-slate-800/40 dark:focus-visible:ring-slate-600"
         >
-          <div className="space-y-1.5">
-            {/* Row 1: Meta + Value + Chevron */}
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-                  <Ticket className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  {formatVoucherTypeLabel(item.voucher.type)}
-                </span>
+          <div className="flex items-center gap-2.5">
+            <span
+              aria-hidden="true"
+              title={categoryMeta.label}
+              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${categoryMeta.iconContainerClass}`}
+            >
+              <CategoryIcon className="h-3.5 w-3.5" />
+            </span>
 
-                {item.card && (
-                  <span className="inline-flex min-w-0 items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              {/* Row 1: Meta + Value + Chevron */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                    <Ticket className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    {formatVoucherTypeLabel(item.voucher.type)}
+                  </span>
+
+                  {item.card && (
+                    <span className="inline-flex min-w-0 items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: item.card.color }}
+                      />
+                      <span className="truncate">{item.card.name}</span>
+                    </span>
+                  )}
+
+                  {!isUsed ? (
                     <span
+                      className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${getUrgencyBadgeClass(item.urgency)}`}
+                    >
+                      <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      {formatCountdownLabel(item.daysRemaining)}
+                    </span>
+                  ) : (
+                    <span className="inline-flex shrink-0 items-center rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      已核销
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  <span className="text-sm font-bold text-slate-900 tabular-nums dark:text-white sm:text-base">
+                    {formatMoney(item.voucher.value, item.voucher.currency)}
+                  </span>
+                  {expanded ? (
+                    <ChevronUp
+                      className="h-4 w-4 text-slate-400 dark:text-slate-500"
                       aria-hidden="true"
-                      className="h-1.5 w-1.5 shrink-0 rounded-full"
-                      style={{ backgroundColor: item.card.color }}
                     />
-                    <span className="truncate">{item.card.name}</span>
-                  </span>
-                )}
-
-                {!isUsed ? (
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${getUrgencyBadgeClass(item.urgency)}`}
-                  >
-                    <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    {formatCountdownLabel(item.daysRemaining)}
-                  </span>
-                ) : (
-                  <span className="inline-flex shrink-0 items-center rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                    已核销
-                  </span>
-                )}
+                  ) : (
+                    <ChevronDown
+                      className="h-4 w-4 text-slate-400 dark:text-slate-500"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
-                <span className="text-sm font-bold text-slate-900 tabular-nums dark:text-white sm:text-base">
-                  {formatMoney(item.voucher.value, item.voucher.currency)}
-                </span>
-                {expanded ? (
-                  <ChevronUp
-                    className="h-4 w-4 text-slate-400 dark:text-slate-500"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <ChevronDown
-                    className="h-4 w-4 text-slate-400 dark:text-slate-500"
-                    aria-hidden="true"
-                  />
-                )}
+              {/* Row 2: Title + Expiration */}
+              <div className="space-y-0.5">
+                <h3
+                  className={`line-clamp-1 text-sm font-semibold leading-snug ${
+                    isUsed
+                      ? 'text-slate-500 line-through dark:text-slate-400'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {item.voucher.title}
+                </h3>
+
+                <p className="line-clamp-1 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                  至 {item.voucher.expirationDate}
+                  {item.voucher.note ? ` · ${item.voucher.note}` : ''}
+                </p>
               </div>
-            </div>
-
-            {/* Row 2: Title + Expiration */}
-            <div className="space-y-0.5">
-              <h3
-                className={`line-clamp-1 text-sm font-semibold leading-snug ${
-                  isUsed
-                    ? 'text-slate-500 line-through dark:text-slate-400'
-                    : 'text-slate-900 dark:text-white'
-                }`}
-              >
-                {item.voucher.title}
-              </h3>
-
-              <p className="line-clamp-1 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                至 {item.voucher.expirationDate}
-                {item.voucher.note ? ` · ${item.voucher.note}` : ''}
-              </p>
             </div>
           </div>
         </button>
@@ -157,7 +174,13 @@ export function RadarItemCard({
                 {item.voucher.title}
               </p>
 
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-500 dark:text-slate-400">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-500 dark:text-slate-400">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${categoryMeta.badgeClass}`}
+                >
+                  <CategoryIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {categoryMeta.label}
+                </span>
                 <span className="tabular-nums">有效期至 {item.voucher.expirationDate}</span>
                 {item.card && (
                   <span>
@@ -214,6 +237,8 @@ export function RadarItemCard({
   const isResolved = item.status === 'completed' || item.status === 'skipped';
   const isSkipped = item.status === 'skipped';
   const summaryNote = item.record?.note || item.benefit.notes;
+  const categoryMeta = getBenefitCategoryMeta(item.benefit.category);
+  const CategoryIcon = categoryMeta.icon;
 
   return (
     <article
@@ -235,106 +260,116 @@ export function RadarItemCard({
         type="button"
         onClick={onToggleExpand}
         aria-expanded={expanded}
-        className="block w-full py-2.5 pl-3.5 pr-3 text-left transition-colors hover:bg-slate-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-400 dark:hover:bg-slate-800/40 dark:focus-visible:ring-slate-600"
+        className="block w-full py-2.5 pl-3 pr-3 text-left transition-colors hover:bg-slate-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-400 dark:hover:bg-slate-800/40 dark:focus-visible:ring-slate-600"
       >
-        <div className="space-y-1.5">
-          {/* Row 1: Meta + Urgency + Amount + Chevron */}
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-              <span className="inline-flex min-w-0 items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-                <span
-                  aria-hidden="true"
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: item.card.color }}
-                />
-                <span className="truncate">{item.card.name}</span>
-                {item.card.nickname && (
-                  <span className="hidden shrink-0 text-slate-400 dark:text-slate-500 sm:inline">
-                    · {item.card.nickname}
+        <div className="flex items-center gap-2.5">
+          <span
+            aria-hidden="true"
+            title={categoryMeta.label}
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${categoryMeta.iconContainerClass}`}
+          >
+            <CategoryIcon className="h-3.5 w-3.5" />
+          </span>
+
+          <div className="min-w-0 flex-1 space-y-1.5">
+            {/* Row 1: Meta + Urgency + Amount + Chevron */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <span className="inline-flex min-w-0 items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: item.card.color }}
+                  />
+                  <span className="truncate">{item.card.name}</span>
+                  {item.card.nickname && (
+                    <span className="hidden shrink-0 text-slate-400 dark:text-slate-500 sm:inline">
+                      · {item.card.nickname}
+                    </span>
+                  )}
+                </span>
+
+                <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  {formatFrequencyLabel(item.benefit.frequency)}
+                </span>
+
+                {!isResolved ? (
+                  <span
+                    className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${getUrgencyBadgeClass(item.urgency)}`}
+                  >
+                    <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    {formatCountdownLabel(item.daysRemaining)}
+                  </span>
+                ) : isSkipped ? (
+                  <span className="inline-flex shrink-0 items-center rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                    本周期已跳过
+                  </span>
+                ) : (
+                  <span className="inline-flex shrink-0 items-center rounded-full bg-emerald-100 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
+                    已用完
                   </span>
                 )}
-              </span>
+              </div>
 
-              <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                {formatFrequencyLabel(item.benefit.frequency)}
-              </span>
-
-              {!isResolved ? (
-                <span
-                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${getUrgencyBadgeClass(item.urgency)}`}
-                >
-                  <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  {formatCountdownLabel(item.daysRemaining)}
+              <div className="flex shrink-0 items-center gap-1">
+                <span className="text-sm font-bold text-slate-900 tabular-nums dark:text-white sm:text-base">
+                  {isResolved
+                    ? formatMoney(item.usedAmount, item.benefit.currency)
+                    : formatMoney(item.remainingAmount, item.benefit.currency)}
                 </span>
-              ) : isSkipped ? (
-                <span className="inline-flex shrink-0 items-center rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                  本周期已跳过
-                </span>
-              ) : (
-                <span className="inline-flex shrink-0 items-center rounded-full bg-emerald-100 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
-                  已用完
-                </span>
-              )}
+                {expanded ? (
+                  <ChevronUp
+                    className="h-4 w-4 text-slate-400 dark:text-slate-500"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <ChevronDown
+                    className="h-4 w-4 text-slate-400 dark:text-slate-500"
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1">
-              <span className="text-sm font-bold text-slate-900 tabular-nums dark:text-white sm:text-base">
-                {isResolved
-                  ? formatMoney(item.usedAmount, item.benefit.currency)
-                  : formatMoney(item.remainingAmount, item.benefit.currency)}
-              </span>
-              {expanded ? (
-                <ChevronUp
-                  className="h-4 w-4 text-slate-400 dark:text-slate-500"
-                  aria-hidden="true"
-                />
-              ) : (
-                <ChevronDown
-                  className="h-4 w-4 text-slate-400 dark:text-slate-500"
-                  aria-hidden="true"
-                />
-              )}
-            </div>
-          </div>
-
-          {/* Row 2: Title (max 2 lines) + Sub-info line */}
-          <div className="space-y-0.5">
-            <h3
-              className={`line-clamp-2 text-sm font-semibold leading-snug ${
-                isSkipped
-                  ? 'text-slate-500 line-through dark:text-slate-400'
-                  : 'text-slate-900 dark:text-white'
-              }`}
-            >
-              {item.benefit.title}
-            </h3>
-
-            <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <p className="min-w-0 flex-1 line-clamp-1">
-                周期 {formatShortDate(item.cycle.startDate)}–{formatShortDate(item.cycle.endDate)}
-                {summaryNote ? ` · ${summaryNote}` : ''}
-              </p>
-              {(isResolved || item.usedAmount > 0) && (
-                <span className="shrink-0 text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
-                  共 {formatMoney(item.benefit.amount, item.benefit.currency)}
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Micro Progress Bar for partially redeemed active items */}
-          {!isResolved && item.usedAmount > 0 && (
-            <div className="h-1 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-              <div
-                className={`h-full rounded-full transition-all duration-200 ${
-                  item.urgency === 'urgent'
-                    ? 'bg-rose-500'
-                    : 'bg-slate-700 dark:bg-slate-300'
+            {/* Row 2: Title (max 2 lines) + Sub-info line */}
+            <div className="space-y-0.5">
+              <h3
+                className={`line-clamp-2 text-sm font-semibold leading-snug ${
+                  isSkipped
+                    ? 'text-slate-500 line-through dark:text-slate-400'
+                    : 'text-slate-900 dark:text-white'
                 }`}
-                style={{ width: `${item.progressPercent}%` }}
-              />
+              >
+                {item.benefit.title}
+              </h3>
+
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <p className="min-w-0 flex-1 line-clamp-1">
+                  周期 {formatShortDate(item.cycle.startDate)}–{formatShortDate(item.cycle.endDate)}
+                  {summaryNote ? ` · ${summaryNote}` : ''}
+                </p>
+                {(isResolved || item.usedAmount > 0) && (
+                  <span className="shrink-0 text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+                    共 {formatMoney(item.benefit.amount, item.benefit.currency)}
+                  </span>
+                )}
+              </div>
             </div>
-          )}
+
+            {/* Micro Progress Bar for partially redeemed active items */}
+            {!isResolved && item.usedAmount > 0 && (
+              <div className="h-1 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                <div
+                  className={`h-full rounded-full transition-all duration-200 ${
+                    item.urgency === 'urgent'
+                      ? 'bg-rose-500'
+                      : 'bg-slate-700 dark:bg-slate-300'
+                  }`}
+                  style={{ width: `${item.progressPercent}%` }}
+                />
+              </div>
+            )}
+          </div>
         </div>
       </button>
 
@@ -346,7 +381,13 @@ export function RadarItemCard({
               {item.benefit.title}
             </p>
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-500 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-500 dark:text-slate-400">
+              <span
+                className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium ${categoryMeta.badgeClass}`}
+              >
+                <CategoryIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                {categoryMeta.label}
+              </span>
               <span>
                 {item.card.name}
                 {item.card.nickname ? ` · ${item.card.nickname}` : ''}

@@ -2,6 +2,11 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import type { BenefitDraft } from '../store/useAppStore';
 import type { Benefit, BenefitFrequency, Card } from '../types/models';
+import {
+  BENEFIT_CATEGORIES,
+  normalizeBenefitCategory,
+  type BenefitCategoryKey,
+} from '../utils/benefitCategories';
 
 interface BenefitEditorModalProps {
   open: boolean;
@@ -19,7 +24,6 @@ const FREQUENCY_OPTIONS: readonly { value: BenefitFrequency; label: string; hint
   { value: 'annual-cardmember', label: '持卡年（按纪念日重置）', hint: '按开卡纪念日计算周期' },
 ];
 
-const CATEGORY_PRESETS = ['旅行', '酒店', '餐饮', '出行', '购物', '娱乐', '其他'] as const;
 const CURRENCY_OPTIONS = ['USD', 'CNY', 'EUR', 'GBP', 'CAD', 'JPY', 'HKD'] as const;
 
 export function BenefitEditorModal({
@@ -30,7 +34,7 @@ export function BenefitEditorModal({
   onSave,
 }: BenefitEditorModalProps) {
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState('旅行');
+  const [category, setCategory] = useState<BenefitCategoryKey>('旅行');
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState('USD');
   const [frequency, setFrequency] = useState<BenefitFrequency>('monthly');
@@ -41,7 +45,7 @@ export function BenefitEditorModal({
     if (!open) return;
     if (benefit) {
       setTitle(benefit.title);
-      setCategory(benefit.category || '其他');
+      setCategory(normalizeBenefitCategory(benefit.category));
       setAmount(String(benefit.amount));
       setCurrency(benefit.currency || 'USD');
       setFrequency(benefit.frequency);
@@ -230,20 +234,22 @@ export function BenefitEditorModal({
               分类标签
             </span>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {CATEGORY_PRESETS.map((item) => {
-                const active = category === item;
+              {BENEFIT_CATEGORIES.map((meta) => {
+                const Icon = meta.icon;
+                const active = category === meta.key;
                 return (
                   <button
-                    key={item}
+                    key={meta.key}
                     type="button"
-                    onClick={() => setCategory(item)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    onClick={() => setCategory(meta.key)}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
                       active
                         ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                         : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
                     }`}
                   >
-                    {item}
+                    <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{meta.label}</span>
                   </button>
                 );
               })}

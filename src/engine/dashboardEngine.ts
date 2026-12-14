@@ -15,6 +15,12 @@ import {
   type UrgencyLevel,
   type Voucher,
 } from '../types/models';
+import {
+  BENEFIT_CATEGORIES,
+  getVoucherCategoryKey,
+  normalizeBenefitCategory,
+  type BenefitCategoryKey,
+} from '../utils/benefitCategories';
 
 export type BenefitRadarStatus = 'pending' | 'partial' | 'completed' | 'skipped';
 export type RadarStatusFilter = 'all' | 'available' | 'completed';
@@ -72,12 +78,14 @@ export interface DashboardKpiSummary {
 export interface RadarFilterOptions {
   cardId: string; // 'all' or specific Card.id
   status: RadarStatusFilter;
+  category?: string; // 'all' or BenefitCategoryKey
 }
 
 export interface DashboardSnapshot {
   todayIso: string;
   currentYear: number;
   activeCards: Card[];
+  availableCategories: BenefitCategoryKey[];
   kpi: DashboardKpiSummary;
   activeGroups: RadarUrgencyGroups;
   resolvedItems: RadarItem[];
@@ -120,6 +128,13 @@ function isRecordInYear(record: BenefitRecord, currentYear: number): boolean {
   return false;
 }
 
+export function getRadarItemCategory(item: RadarItem): BenefitCategoryKey {
+  if (item.kind === 'benefit') {
+    return normalizeBenefitCategory(item.benefit.category);
+  }
+  return getVoucherCategoryKey(item.voucher.type);
+}
+
 function matchesCardFilter(item: RadarItem, cardId: string): boolean {
   if (cardId === 'all') {
     return true;
@@ -128,6 +143,13 @@ function matchesCardFilter(item: RadarItem, cardId: string): boolean {
     return item.card.id === cardId;
   }
   return item.voucher.cardId === cardId;
+}
+
+function matchesCategoryFilter(item: RadarItem, category?: string): boolean {
+  if (!category || category === 'all') {
+    return true;
+  }
+  return getRadarItemCategory(item) === normalizeBenefitCategory(category);
 }
 
 /**
@@ -262,17 +284,43 @@ export function buildDashboardSnapshot(
   );
   const urgentItemCount = allActiveItems.filter((item) => item.urgency === 'urgent').length;
 
+  // Collect available categories in canonical display order (scoped to current cardId filter).
+  const presentCategories = new Set<BenefitCategoryKey>();
+  for (const item of allActiveItems) {
+    if (matchesCardFilter(item, filter.cardId)) {
+      presentCategories.add(getRadarItemCategory(item));
+    }
+  }
+  for (const item of allResolvedItems) {
+    if (matchesCardFilter(item, filter.cardId)) {
+      presentCategories.add(getRadarItemCategory(item));
+    }
+  }
+  const availableCategories = BENEFIT_CATEGORIES.map((meta) => meta.key).filter((key) =>
+    presentCategories.has(key),
+  );
+
   // Apply user filters
   const filteredActive =
     filter.status === 'completed'
       ? []
-      : allActiveItems.filter((item) => matchesCardFilter(item, filter.cardId)).sort(compareRadarItems);
+      : allActiveItems
+          .filter(
+            (item) =>
+              matchesCardFilter(item, filter.cardId) &&
+              matchesCategoryFilter(item, filter.category),
+          )
+          .sort(compareRadarItems);
 
   const filteredResolved =
     filter.status === 'available'
       ? []
       : allResolvedItems
-          .filter((item) => matchesCardFilter(item, filter.cardId))
+          .filter(
+            (item) =>
+              matchesCardFilter(item, filter.cardId) &&
+              matchesCategoryFilter(item, filter.category),
+          )
           .sort(compareRadarItems);
 
   const activeGroups: RadarUrgencyGroups = {
@@ -289,6 +337,7 @@ export function buildDashboardSnapshot(
     todayIso,
     currentYear,
     activeCards,
+    availableCategories,
     kpi: {
       annualRedeemedTotal,
       totalAnnualFee,

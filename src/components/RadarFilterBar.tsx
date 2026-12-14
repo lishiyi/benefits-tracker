@@ -1,5 +1,11 @@
 import type { RadarStatusFilter } from '../engine/dashboardEngine';
 import type { Card } from '../types/models';
+import {
+  BENEFIT_CATEGORY_MAP,
+  type BenefitCategoryKey,
+} from '../utils/benefitCategories';
+
+export type RadarGroupBy = 'urgency' | 'category';
 
 interface RadarFilterBarProps {
   cards: Card[];
@@ -7,6 +13,11 @@ interface RadarFilterBarProps {
   onCardChange: (cardId: string) => void;
   statusFilter: RadarStatusFilter;
   onStatusChange: (status: RadarStatusFilter) => void;
+  availableCategories: readonly BenefitCategoryKey[];
+  selectedCategory: string;
+  onCategoryChange: (category: string) => void;
+  groupBy: RadarGroupBy;
+  onGroupByChange: (groupBy: RadarGroupBy) => void;
 }
 
 const STATUS_OPTIONS: readonly { value: RadarStatusFilter; label: string }[] = [
@@ -15,97 +26,177 @@ const STATUS_OPTIONS: readonly { value: RadarStatusFilter; label: string }[] = [
   { value: 'completed', label: '已用完' },
 ] as const;
 
+const GROUP_BY_OPTIONS: readonly { value: RadarGroupBy; label: string }[] = [
+  { value: 'urgency', label: '按到期' },
+  { value: 'category', label: '按类型' },
+] as const;
+
 export function RadarFilterBar({
   cards,
   selectedCardId,
   onCardChange,
   statusFilter,
   onStatusChange,
+  availableCategories,
+  selectedCategory,
+  onCategoryChange,
+  groupBy,
+  onGroupByChange,
 }: RadarFilterBarProps) {
   return (
-    <div className="flex items-center justify-between gap-2">
-      {/* Mobile Card Select (< sm) */}
-      <div className="min-w-0 flex-1 sm:hidden">
-        <select
+    <div className="space-y-2">
+      {/* Row 1: Card Filter + Status Segmented Control */}
+      <div className="flex items-center justify-between gap-2">
+        {/* Mobile Card Select (< sm) */}
+        <div className="min-w-0 flex-1 sm:hidden">
+          <select
+            aria-label="按卡片筛选"
+            value={selectedCardId}
+            onChange={(e) => onCardChange(e.target.value)}
+            className="h-8 w-full min-w-[100px] max-w-[170px] truncate rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 shadow-2xs transition-colors focus:border-slate-400 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:focus:border-slate-500"
+          >
+            <option value="all">全部卡片</option>
+            {cards.map((card) => (
+              <option key={card.id} value={card.id}>
+                {card.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Desktop Card Filter Pills (sm+) */}
+        <div
+          role="group"
           aria-label="按卡片筛选"
-          value={selectedCardId}
-          onChange={(e) => onCardChange(e.target.value)}
-          className="h-8 w-full min-w-[100px] max-w-[170px] truncate rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 shadow-2xs transition-colors focus:border-slate-400 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:focus:border-slate-500"
+          className="hidden min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex"
         >
-          <option value="all">全部卡片</option>
-          {cards.map((card) => (
-            <option key={card.id} value={card.id}>
-              {card.name}
-            </option>
-          ))}
-        </select>
+          <button
+            type="button"
+            onClick={() => onCardChange('all')}
+            className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+              selectedCardId === 'all'
+                ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+            }`}
+          >
+            全部卡片
+          </button>
+
+          {cards.map((card) => {
+            const isSelected = selectedCardId === card.id;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                onClick={() => onCardChange(card.id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                  isSelected
+                    ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: card.color }}
+                />
+                <span className="max-w-[140px] truncate">{card.name}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Status Segmented Control */}
+        <div
+          role="group"
+          aria-label="按状态筛选"
+          className="inline-flex shrink-0 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-900"
+        >
+          {STATUS_OPTIONS.map((option) => {
+            const isActive = statusFilter === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => onStatusChange(option.value)}
+                className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors sm:px-3 ${
+                  isActive
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Desktop Card Filter Pills (sm+) */}
-      <div
-        role="group"
-        aria-label="按卡片筛选"
-        className="hidden min-w-0 items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex"
-      >
-        <button
-          type="button"
-          onClick={() => onCardChange('all')}
-          className={`shrink-0 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
-            selectedCardId === 'all'
-              ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
-              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
-          }`}
+      {/* Row 2: Compact Category Filter Strip + Group-By Toggle */}
+      <div className="flex items-center justify-between gap-2">
+        <div
+          role="group"
+          aria-label="按类型筛选"
+          className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5"
         >
-          全部卡片
-        </button>
+          <button
+            type="button"
+            onClick={() => onCategoryChange('all')}
+            className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+              selectedCategory === 'all'
+                ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+            }`}
+          >
+            全部类型
+          </button>
 
-        {cards.map((card) => {
-          const isSelected = selectedCardId === card.id;
-          return (
-            <button
-              key={card.id}
-              type="button"
-              onClick={() => onCardChange(card.id)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
-                isSelected
-                  ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
-                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: card.color }}
-              />
-              <span className="max-w-[140px] truncate">{card.name}</span>
-            </button>
-          );
-        })}
-      </div>
+          {availableCategories.map((catKey) => {
+            const meta = BENEFIT_CATEGORY_MAP[catKey];
+            const Icon = meta.icon;
+            const isSelected = selectedCategory === catKey;
+            return (
+              <button
+                key={catKey}
+                type="button"
+                onClick={() => onCategoryChange(isSelected ? 'all' : catKey)}
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  isSelected
+                    ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                }`}
+              >
+                <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{meta.label}</span>
+              </button>
+            );
+          })}
+        </div>
 
-      {/* Status Segmented Control */}
-      <div
-        role="group"
-        aria-label="按状态筛选"
-        className="inline-flex shrink-0 rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-900"
-      >
-        {STATUS_OPTIONS.map((option) => {
-          const isActive = statusFilter === option.value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              onClick={() => onStatusChange(option.value)}
-              className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors sm:px-3 ${
-                isActive
-                  ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-            >
-              {option.label}
-            </button>
-          );
-        })}
+        {/* Grouping Mode Switch */}
+        <div
+          role="group"
+          aria-label="列表分组方式"
+          className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-900"
+        >
+          {GROUP_BY_OPTIONS.map((option) => {
+            const isActive = groupBy === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => onGroupByChange(option.value)}
+                className={`whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors sm:px-2.5 sm:text-xs ${
+                  isActive
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
