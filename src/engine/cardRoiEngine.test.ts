@@ -451,4 +451,54 @@ describe('cardRoiEngine — buildCardsPortfolio & anniversary reactivity', () =>
     expect(personalRoi.recoveryRate).toBe(50);
     expect(personalRoi.annualPotentialTotal).toBe(100);
   });
+
+  it('counts only posted amounts in annualRedeemedTotal and tracks pendingCreditTotal separately', () => {
+    const sampleCard = makeSampleCard({ id: 'card-pending-roi', annualFee: 500 });
+    const sampleBenefits: Benefit[] = [
+      {
+        id: 'ben-pending-roi',
+        cardId: sampleCard.id,
+        title: 'Annual Hotel Credit',
+        category: '酒店',
+        amount: 200,
+        personalValue: 100, // 50%
+        currency: 'USD',
+        frequency: 'annual-calendar',
+      },
+    ];
+    const records: Record<string, BenefitRecord> = {
+      [makeBenefitRecordKey('ben-pending-roi', '2026')]: {
+        benefitId: 'ben-pending-roi',
+        cycleKey: '2026',
+        usedAmount: 150,
+        status: 'pending',
+        spentDate: '2026-06-01',
+        entries: [
+          { amount: 50, status: 'posted', spentDate: '2026-03-01', updatedAt: '2026-03-05T00:00:00.000Z' },
+          { amount: 100, status: 'pending', spentDate: '2026-06-01', updatedAt: '2026-06-01T00:00:00.000Z' },
+        ],
+        skipped: false,
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      },
+    };
+
+    const faceRoi = calculateCardAnnualRoi(sampleCard, sampleBenefits, records, [], '2026-06-15', 'face');
+    expect(faceRoi.benefitRedeemedTotal).toBe(50);
+    expect(faceRoi.pendingCreditTotal).toBe(100);
+    expect(faceRoi.annualRedeemedTotal).toBe(50);
+    expect(faceRoi.recoveryRate).toBe(10);
+
+    const personalRoi = calculateCardAnnualRoi(
+      sampleCard,
+      sampleBenefits,
+      records,
+      [],
+      '2026-06-15',
+      'personal',
+    );
+    expect(personalRoi.benefitRedeemedTotal).toBe(25);
+    expect(personalRoi.pendingCreditTotal).toBe(50);
+    expect(personalRoi.annualRedeemedTotal).toBe(25);
+    expect(personalRoi.recoveryRate).toBe(5);
+  });
 });

@@ -36,6 +36,8 @@ import {
   type Benefit,
   type BenefitFrequency,
   type BenefitRecord,
+  type BenefitRedemptionEntry,
+  type BenefitRedemptionStatus,
   type Card,
   type ValuationMode,
   type Voucher,
@@ -134,6 +136,31 @@ type AppStoreAction =
       cycleKey: string;
       deltaAmount: number;
       note?: string;
+      status?: BenefitRedemptionStatus;
+      spentDate?: string;
+      now: string;
+    }
+  | {
+      type: 'MARK_BENEFIT_PENDING';
+      benefitId: string;
+      cycleKey: string;
+      deltaAmount: number;
+      spentDate: string;
+      note?: string;
+      now: string;
+    }
+  | {
+      type: 'CONFIRM_BENEFIT_PENDING';
+      benefitId: string;
+      cycleKey: string;
+      entryIndex?: number;
+      now: string;
+    }
+  | {
+      type: 'REVERT_BENEFIT_PENDING';
+      benefitId: string;
+      cycleKey: string;
+      entryIndex?: number;
       now: string;
     }
   | {
@@ -240,6 +267,65 @@ function roundCurrency(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+function extractRecordEntries(existing: BenefitRecord | undefined): BenefitRedemptionEntry[] {
+  if (!existing) {
+    return [];
+  }
+  if (existing.entries && existing.entries.length > 0) {
+    return existing.entries.map((entry) => ({ ...entry }));
+  }
+  const amount = Math.max(0, roundCurrency(existing.usedAmount));
+  if (amount <= 0) {
+    return [];
+  }
+  return [
+    {
+      amount,
+      status: existing.status ?? 'posted',
+      ...(existing.spentDate !== undefined ? { spentDate: existing.spentDate } : {}),
+      updatedAt: existing.updatedAt,
+      ...(existing.note !== undefined ? { note: existing.note } : {}),
+    },
+  ];
+}
+
+function buildRecordFromEntries(
+  benefitId: string,
+  cycleKey: string,
+  entries: BenefitRedemptionEntry[],
+  skipped: boolean,
+  updatedAt: string,
+  note?: string,
+): BenefitRecord {
+  const usedAmount = roundCurrency(
+    entries.reduce((sum, entry) => sum + Math.max(0, roundCurrency(entry.amount)), 0),
+  );
+  let hasPending = false;
+  let oldestPendingDate: string | undefined;
+
+  for (const entry of entries) {
+    if ((entry.status ?? 'posted') === 'pending' && entry.amount > 0) {
+      hasPending = true;
+      const candidate = entry.spentDate ?? entry.updatedAt?.slice(0, 10);
+      if (candidate && (!oldestPendingDate || candidate < oldestPendingDate)) {
+        oldestPendingDate = candidate;
+      }
+    }
+  }
+
+  return {
+    benefitId,
+    cycleKey,
+    usedAmount,
+    status: hasPending ? 'pending' : 'posted',
+    ...(hasPending && oldestPendingDate ? { spentDate: oldestPendingDate } : {}),
+    entries,
+    skipped,
+    updatedAt,
+    ...(note !== undefined ? { note } : {}),
+  };
+}
+
 function createEntityId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `${prefix}-${crypto.randomUUID()}`;
@@ -276,17 +362,51 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
     case 'REDEEM_BENEFIT_PARTIAL': {
       const key = makeBenefitRecordKey(action.benefitId, action.cycleKey);
       const existing = state.data.benefitRecords[key];
-      const prevUsed = existing ? existing.usedAmount : 0;
-      const nextUsed = Math.max(0, roundCurrency(prevUsed + action.deltaAmount));
+      const delta = Math.max(0, roundCurrency(action.deltaAmount));
+      if (delta <= 0) {
+        return state;
+      }
       const trimmedNote = action.note?.trim();
-      const nextRecord: BenefitRecord = {
-        benefitId: action.benefitId,
-        cycleKey: action.cycleKey,
-        usedAmount: nextUsed,
-        skipped: false,
-        updatedAt: action.now,
-        note: trimmedNote !== undefined ? (trimmedNote.length > 0 ? trimmedNote : undefined) : existing?.note,
-      };
+      const resolvedNote =
+        trimmedNote !== undefined ? (trimmedNote.length > 0 ? trimmedNote : undefined) : existing?.note;
+      const entryStatus: BenefitRedemptionStatus = action.status ?? 'posted';
+      const hasExistingLedgerOrPending =
+        Boolean(existing?.entries && existing.entries.length > 0) ||
+        existing?.status === 'pending';
+
+      let nextRecord: BenefitRecord;
+      if (entryStatus === 'pending' || hasExistingLedgerOrPending) {
+        const entries = extractRecordEntries(existing);
+        const spentDate =
+          action.spentDate?.trim() || formatCalendarDate(parseDateInput(action.now.slice(0, 10)));
+        entries.push({
+          amount: delta,
+          status: entryStatus,
+          ...(entryStatus === 'pending' || action.spentDate ? { spentDate } : {}),
+          updatedAt: action.now,
+          ...(trimmedNote ? { note: trimmedNote } : {}),
+        });
+        nextRecord = buildRecordFromEntries(
+          action.benefitId,
+          action.cycleKey,
+          entries,
+          false,
+          action.now,
+          resolvedNote,
+        );
+      } else {
+        const prevUsed = existing ? existing.usedAmount : 0;
+        const nextUsed = Math.max(0, roundCurrency(prevUsed + delta));
+        nextRecord = {
+          benefitId: action.benefitId,
+          cycleKey: action.cycleKey,
+          usedAmount: nextUsed,
+          skipped: false,
+          updatedAt: action.now,
+          note: resolvedNote,
+        };
+      }
+
       return {
         ...state,
         data: {
@@ -300,6 +420,182 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
       };
     }
 
+    case 'MARK_BENEFIT_PENDING': {
+      const key = makeBenefitRecordKey(action.benefitId, action.cycleKey);
+      const existing = state.data.benefitRecords[key];
+      const delta = Math.max(0, roundCurrency(action.deltaAmount));
+      if (delta <= 0) {
+        return state;
+      }
+      const trimmedNote = action.note?.trim();
+      const resolvedNote =
+        trimmedNote !== undefined
+          ? trimmedNote.length > 0
+            ? trimmedNote
+            : existing?.note
+          : existing?.note;
+      const entries = extractRecordEntries(existing);
+      entries.push({
+        amount: delta,
+        status: 'pending',
+        spentDate: action.spentDate,
+        updatedAt: action.now,
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+      });
+      const nextRecord = buildRecordFromEntries(
+        action.benefitId,
+        action.cycleKey,
+        entries,
+        false,
+        action.now,
+        resolvedNote,
+      );
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          benefitRecords: {
+            ...state.data.benefitRecords,
+            [key]: nextRecord,
+          },
+        },
+      };
+    }
+
+    case 'CONFIRM_BENEFIT_PENDING': {
+      const key = makeBenefitRecordKey(action.benefitId, action.cycleKey);
+      const existing = state.data.benefitRecords[key];
+      if (!existing) {
+        return state;
+      }
+
+      let nextRecord: BenefitRecord | null = null;
+      if (existing.entries && existing.entries.length > 0) {
+        let changed = false;
+        const updatedEntries = existing.entries.map((entry, idx) => {
+          const isPending = (entry.status ?? 'posted') === 'pending';
+          const matchesTarget = action.entryIndex === undefined || action.entryIndex === idx;
+          if (isPending && matchesTarget) {
+            changed = true;
+            return {
+              ...entry,
+              status: 'posted' as const,
+              updatedAt: action.now,
+            };
+          }
+          return entry;
+        });
+        if (!changed) {
+          return state;
+        }
+        nextRecord = buildRecordFromEntries(
+          action.benefitId,
+          action.cycleKey,
+          updatedEntries,
+          existing.skipped,
+          action.now,
+          existing.note,
+        );
+      } else if (existing.status === 'pending') {
+        nextRecord = {
+          benefitId: existing.benefitId,
+          cycleKey: existing.cycleKey,
+          usedAmount: existing.usedAmount,
+          status: 'posted',
+          skipped: existing.skipped,
+          updatedAt: action.now,
+          ...(existing.note !== undefined ? { note: existing.note } : {}),
+        };
+      } else {
+        return state;
+      }
+
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          benefitRecords: {
+            ...state.data.benefitRecords,
+            [key]: nextRecord,
+          },
+        },
+      };
+    }
+
+    case 'REVERT_BENEFIT_PENDING': {
+      const key = makeBenefitRecordKey(action.benefitId, action.cycleKey);
+      const existing = state.data.benefitRecords[key];
+      if (!existing) {
+        return state;
+      }
+
+      const nextRecords = { ...state.data.benefitRecords };
+      if (existing.entries && existing.entries.length > 0) {
+        let removedAny = false;
+        const remainingEntries = existing.entries.filter((entry, idx) => {
+          const isPending = (entry.status ?? 'posted') === 'pending';
+          const matchesTarget = action.entryIndex === undefined || action.entryIndex === idx;
+          if (isPending && matchesTarget) {
+            removedAny = true;
+            return false;
+          }
+          return true;
+        });
+        if (!removedAny) {
+          return state;
+        }
+        if (remainingEntries.length === 0) {
+          if (existing.skipped) {
+            nextRecords[key] = {
+              benefitId: existing.benefitId,
+              cycleKey: existing.cycleKey,
+              usedAmount: 0,
+              skipped: true,
+              updatedAt: action.now,
+              ...(existing.note !== undefined ? { note: existing.note } : {}),
+            };
+          } else {
+            delete nextRecords[key];
+          }
+        } else {
+          nextRecords[key] = buildRecordFromEntries(
+            action.benefitId,
+            action.cycleKey,
+            remainingEntries,
+            existing.skipped,
+            action.now,
+            existing.note,
+          );
+        }
+      } else if (existing.status === 'pending') {
+        if (existing.skipped) {
+          nextRecords[key] = {
+            benefitId: existing.benefitId,
+            cycleKey: existing.cycleKey,
+            usedAmount: 0,
+            skipped: true,
+            updatedAt: action.now,
+            ...(existing.note !== undefined ? { note: existing.note } : {}),
+          };
+        } else {
+          delete nextRecords[key];
+        }
+      } else {
+        return state;
+      }
+
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          benefitRecords: nextRecords,
+        },
+      };
+    }
+
     case 'SKIP_BENEFIT': {
       const key = makeBenefitRecordKey(action.benefitId, action.cycleKey);
       const existing = state.data.benefitRecords[key];
@@ -307,6 +603,9 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
         benefitId: action.benefitId,
         cycleKey: action.cycleKey,
         usedAmount: existing?.usedAmount ?? 0,
+        ...(existing?.status !== undefined ? { status: existing.status } : {}),
+        ...(existing?.spentDate !== undefined ? { spentDate: existing.spentDate } : {}),
+        ...(existing?.entries && existing.entries.length > 0 ? { entries: existing.entries } : {}),
         skipped: true,
         updatedAt: action.now,
         note: existing?.note,
@@ -717,7 +1016,22 @@ export interface AppStoreContextValue {
   dismissPresetSyncBanner: () => void;
   syncPresetBenefits: (options?: { resetDismissed?: boolean }) => PresetSyncResult;
   redeemBenefitFull: (benefitId: string, cycleKey: string, amount: number) => void;
-  redeemBenefitPartial: (benefitId: string, cycleKey: string, deltaAmount: number, note?: string) => void;
+  redeemBenefitPartial: (
+    benefitId: string,
+    cycleKey: string,
+    deltaAmount: number,
+    note?: string,
+    options?: { status?: BenefitRedemptionStatus; spentDate?: string },
+  ) => void;
+  markBenefitPending: (
+    benefitId: string,
+    cycleKey: string,
+    deltaAmount: number,
+    spentDate?: string,
+    note?: string,
+  ) => void;
+  confirmBenefitPending: (benefitId: string, cycleKey: string, entryIndex?: number) => void;
+  revertBenefitPending: (benefitId: string, cycleKey: string, entryIndex?: number) => void;
   skipBenefit: (benefitId: string, cycleKey: string) => void;
   restoreBenefit: (benefitId: string, cycleKey: string) => void;
   markVoucherUsed: (voucherId: string) => void;
@@ -814,13 +1128,67 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const redeemBenefitPartial = useCallback(
-    (benefitId: string, cycleKey: string, deltaAmount: number, note?: string) => {
+    (
+      benefitId: string,
+      cycleKey: string,
+      deltaAmount: number,
+      note?: string,
+      options?: { status?: BenefitRedemptionStatus; spentDate?: string },
+    ) => {
+      const nowDate = new Date();
+      const defaultSpentDate = formatCalendarDate(parseDateInput(nowDate));
       dispatch({
         type: 'REDEEM_BENEFIT_PARTIAL',
         benefitId,
         cycleKey,
         deltaAmount,
         note,
+        status: options?.status,
+        spentDate:
+          options?.spentDate?.trim() || (options?.status === 'pending' ? defaultSpentDate : undefined),
+        now: nowDate.toISOString(),
+      });
+    },
+    [],
+  );
+
+  const markBenefitPending = useCallback(
+    (benefitId: string, cycleKey: string, deltaAmount: number, spentDate?: string, note?: string) => {
+      const nowDate = new Date();
+      const resolvedSpentDate = spentDate?.trim() || formatCalendarDate(parseDateInput(nowDate));
+      dispatch({
+        type: 'MARK_BENEFIT_PENDING',
+        benefitId,
+        cycleKey,
+        deltaAmount,
+        spentDate: resolvedSpentDate,
+        note,
+        now: nowDate.toISOString(),
+      });
+    },
+    [],
+  );
+
+  const confirmBenefitPending = useCallback(
+    (benefitId: string, cycleKey: string, entryIndex?: number) => {
+      dispatch({
+        type: 'CONFIRM_BENEFIT_PENDING',
+        benefitId,
+        cycleKey,
+        entryIndex,
+        now: new Date().toISOString(),
+      });
+    },
+    [],
+  );
+
+  const revertBenefitPending = useCallback(
+    (benefitId: string, cycleKey: string, entryIndex?: number) => {
+      dispatch({
+        type: 'REVERT_BENEFIT_PENDING',
+        benefitId,
+        cycleKey,
+        entryIndex,
         now: new Date().toISOString(),
       });
     },
@@ -1118,6 +1486,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       syncPresetBenefits,
       redeemBenefitFull,
       redeemBenefitPartial,
+      markBenefitPending,
+      confirmBenefitPending,
+      revertBenefitPending,
       skipBenefit,
       restoreBenefit,
       markVoucherUsed,
@@ -1148,6 +1519,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       syncPresetBenefits,
       redeemBenefitFull,
       redeemBenefitPartial,
+      markBenefitPending,
+      confirmBenefitPending,
+      revertBenefitPending,
       skipBenefit,
       restoreBenefit,
       markVoucherUsed,

@@ -1,6 +1,7 @@
 import {
   calculateBenefitCycle,
   calculateDaysRemaining,
+  diffCalendarDays,
   getUrgencyLevel,
   parseDateInput,
   type BenefitCycleInfo,
@@ -42,8 +43,30 @@ import {
   type BenefitCategoryKey,
 } from '../utils/benefitCategories';
 
-export type BenefitRadarStatus = 'pending' | 'partial' | 'completed' | 'skipped';
-export type RadarStatusFilter = 'all' | 'available' | 'completed';
+export const PENDING_OVERDUE_THRESHOLD_DAYS = 14 as const;
+
+export type BenefitRadarStatus =
+  | 'pending'
+  | 'partial'
+  | 'awaiting-credit'
+  | 'completed'
+  | 'skipped';
+export type RadarStatusFilter = 'all' | 'available' | 'pending-credit' | 'completed';
+
+export interface BenefitRecordBreakdown {
+  /** Confirmed credited amount in this cycle. */
+  postedAmount: number;
+  /** Spent amount still awaiting statement credit in this cycle. */
+  pendingAmount: number;
+  /** Combined spent amount (`postedAmount + pendingAmount`). */
+  usedAmount: number;
+  /** Earliest pending spend date (`YYYY-MM-DD`), if any pending amount exists. */
+  oldestPendingDate?: string;
+  /** Whole calendar days elapsed since `oldestPendingDate` (`0` when none or same day). */
+  pendingDays: number;
+  /** True when `pendingAmount > 0 && pendingDays >= 14`. */
+  isPendingOverdue: boolean;
+}
 
 export interface BenefitRadarItem {
   kind: 'benefit';
@@ -52,16 +75,37 @@ export interface BenefitRadarItem {
   card: Card;
   cycle: BenefitCycleInfo;
   record?: BenefitRecord;
+  /** Confirmed posted credit amount (face value). */
+  postedAmount: number;
+  /** Spent amount awaiting credit to post (face value). */
+  pendingAmount: number;
+  /** Total spent amount (`postedAmount + pendingAmount`, face value). */
   usedAmount: number;
+  /** Unspent remaining amount (`Math.max(0, benefit.amount - postedAmount - pendingAmount)`, face value). */
   remainingAmount: number;
+  /** Earliest pending spend date (`YYYY-MM-DD`) among pending entries. */
+  oldestPendingDate?: string;
+  /** Days elapsed since `oldestPendingDate` (`0` when no pending amount). */
+  pendingDays: number;
+  /** True when `pendingAmount > 0 && pendingDays >= 14` (and not skipped). */
+  isPendingOverdue: boolean;
   /** Total valuation per cycle under the active `valuationMode`. */
   effectiveTotalAmount: number;
-  /** Redeemed valuation in the current cycle under the active `valuationMode`. */
+  /** Confirmed posted valuation under the active `valuationMode`. */
+  effectivePostedAmount: number;
+  /** Pending credit valuation under the active `valuationMode`. */
+  effectivePendingAmount: number;
+  /** Combined spent valuation (`posted + pending`) under the active `valuationMode`. */
   effectiveUsedAmount: number;
-  /** Remaining valuation in the current cycle under the active `valuationMode`. */
+  /** Remaining unspent valuation in the current cycle under the active `valuationMode`. */
   effectiveRemainingAmount: number;
   /** Personal valuation total (`personalValue ?? amount`), independent of display mode. */
   personalTotalAmount: number;
+  /** Posted credit share of `benefit.amount` (0..100). */
+  postedProgressPercent: number;
+  /** Pending credit share of `benefit.amount` (0..100, clamped so posted + pending <= 100). */
+  pendingProgressPercent: number;
+  /** Combined spent progress percentage (0..100). */
   progressPercent: number;
   status: BenefitRadarStatus;
   daysRemaining: number;
@@ -91,20 +135,26 @@ export interface RadarUrgencyGroups {
 }
 
 export interface DashboardKpiSummary {
-  /** Total amount redeemed in the current calendar year across active cards' non-skipped records and used vouchers. */
+  /** Total confirmed (posted) amount redeemed in the current calendar year across active cards' non-skipped records and used vouchers. */
   annualRedeemedTotal: number;
+  /** Total pending (spent, awaiting credit) valuation in the current calendar year under the active valuationMode. */
+  annualPendingTotal: number;
   /** Sum of annual fees for all non-archived cards. */
   totalAnnualFee: number;
-  /** Annual redeemed total minus total annual fee. */
+  /** Annual confirmed redeemed total minus total annual fee. */
   netValue: number;
-  /** Recovery rate percentage (0 when totalAnnualFee is 0). */
+  /** Recovery rate percentage based strictly on confirmed posted redemptions (0 when totalAnnualFee is 0). */
   recoveryRate: number;
-  /** Remaining unused value across current-cycle benefits and active vouchers. */
+  /** Remaining unspent value across current-cycle benefits and active vouchers (excludes pending spend). */
   currentCycleRemainingTotal: number;
-  /** Count of active (not completed, not skipped) items on the radar. */
+  /** Count of active items that still have unspent balance on the radar. */
   activeItemCount: number;
-  /** Count of urgent (<= 7 days) active items. */
+  /** Count of urgent (<= 7 days) active items with unspent balance. */
   urgentItemCount: number;
+  /** Portfolio-wide count of current-cycle benefits with pending credits awaiting posting. */
+  pendingCreditCount: number;
+  /** Portfolio-wide count of current-cycle benefits with overdue pending credits (>= 14 days). */
+  overduePendingCount: number;
 }
 
 export interface RadarFilterOptions {
@@ -124,9 +174,19 @@ export interface DashboardSnapshot {
   availableCategories: BenefitCategoryKey[];
   kpi: DashboardKpiSummary;
   activeGroups: RadarUrgencyGroups;
+  /** All filtered items with `pendingAmount > 0` (sorted overdue-first, longest waiting first). */
+  pendingCreditItems: BenefitRadarItem[];
+  /** Subset of `pendingCreditItems` that have waited >= 14 days (hoisted to top alert section). */
+  overduePendingItems: BenefitRadarItem[];
+  /** Fully-spent, non-overdue items awaiting credit (`remainingAmount === 0 && pendingAmount > 0`). */
+  awaitingCreditItems: BenefitRadarItem[];
   resolvedItems: RadarItem[];
   totalActiveCount: number;
   totalResolvedCount: number;
+  /** Count of filtered items with pending credit (`pendingCreditItems.length`), used for filter badge. */
+  pendingCreditCount: number;
+  /** Count of filtered items with overdue pending credit (`overduePendingItems.length`), used for alert dot. */
+  overduePendingCount: number;
   /** Count of active items (matching card/category filters) whose personal valuation is $0. */
   zeroValuedActiveCount: number;
   /** Count of active items hidden by `hideZeroValued`. */
@@ -154,6 +214,179 @@ function compareRadarItems(a: RadarItem, b: RadarItem): number {
     return valueDiff;
   }
   return getItemTitleForSort(a).localeCompare(getItemTitleForSort(b));
+}
+
+function comparePendingItems(a: BenefitRadarItem, b: BenefitRadarItem): number {
+  const overdueDiff = (b.isPendingOverdue ? 1 : 0) - (a.isPendingOverdue ? 1 : 0);
+  if (overdueDiff !== 0) {
+    return overdueDiff;
+  }
+  if (a.pendingDays !== b.pendingDays) {
+    return b.pendingDays - a.pendingDays;
+  }
+  const valueDiff = b.effectivePendingAmount - a.effectivePendingAmount;
+  if (valueDiff !== 0) {
+    return valueDiff;
+  }
+  return a.benefit.title.localeCompare(b.benefit.title);
+}
+
+function extractIsoDate(value?: string): string | undefined {
+  if (!value || value.length < 10) {
+    return undefined;
+  }
+  const candidate = value.slice(0, 10);
+  try {
+    parseDateInput(candidate);
+    return candidate;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves confirmed posted amount, pending credit amount, oldest pending spend date,
+ * elapsed pending days, and overdue alert status from a `BenefitRecord`.
+ * Legacy records without `status` or `entries` are automatically treated as `'posted'`.
+ */
+export function resolveBenefitRecordBreakdown(
+  record: BenefitRecord | undefined,
+  today: DateInput = new Date(),
+): BenefitRecordBreakdown {
+  if (!record) {
+    return {
+      postedAmount: 0,
+      pendingAmount: 0,
+      usedAmount: 0,
+      pendingDays: 0,
+      isPendingOverdue: false,
+    };
+  }
+
+  const parsedToday = parseDateInput(today);
+  let postedAmount = 0;
+  let pendingAmount = 0;
+  let oldestPendingDate: string | undefined;
+
+  if (record.entries && record.entries.length > 0) {
+    for (const entry of record.entries) {
+      const amount = Math.max(0, roundCurrency(entry.amount));
+      if (amount <= 0) {
+        continue;
+      }
+      const entryStatus = entry.status ?? 'posted';
+      if (entryStatus === 'pending') {
+        pendingAmount += amount;
+        const spentDate =
+          extractIsoDate(entry.spentDate) ??
+          extractIsoDate(record.spentDate) ??
+          extractIsoDate(entry.updatedAt) ??
+          extractIsoDate(record.updatedAt);
+        if (spentDate && (!oldestPendingDate || spentDate < oldestPendingDate)) {
+          oldestPendingDate = spentDate;
+        }
+      } else {
+        postedAmount += amount;
+      }
+    }
+    postedAmount = roundCurrency(postedAmount);
+    pendingAmount = roundCurrency(pendingAmount);
+  } else {
+    const totalUsed = Math.max(0, roundCurrency(record.usedAmount));
+    const recordStatus = record.status ?? 'posted';
+    if (recordStatus === 'pending' && totalUsed > 0) {
+      pendingAmount = totalUsed;
+      oldestPendingDate = extractIsoDate(record.spentDate) ?? extractIsoDate(record.updatedAt);
+    } else {
+      postedAmount = totalUsed;
+    }
+  }
+
+  const usedAmount = roundCurrency(postedAmount + pendingAmount);
+  let pendingDays = 0;
+  if (pendingAmount > 0 && oldestPendingDate) {
+    const parsedSpent = parseDateInput(oldestPendingDate);
+    pendingDays = Math.max(0, diffCalendarDays(parsedSpent, parsedToday));
+  }
+  const isPendingOverdue = pendingAmount > 0 && pendingDays >= PENDING_OVERDUE_THRESHOLD_DAYS;
+
+  return {
+    postedAmount,
+    pendingAmount,
+    usedAmount,
+    ...(pendingAmount > 0 && oldestPendingDate ? { oldestPendingDate } : {}),
+    pendingDays,
+    isPendingOverdue,
+  };
+}
+
+/**
+ * Shared pure builder producing a `BenefitRadarItem` for a single benefit in its active cycle.
+ */
+export function buildBenefitRadarItem(
+  benefit: Benefit,
+  card: Card,
+  record: BenefitRecord | undefined,
+  todayIso: string,
+  valuationMode: ValuationMode = 'face',
+): BenefitRadarItem {
+  const cycle = calculateBenefitCycle(benefit, card.anniversaryDate, todayIso);
+  const breakdown = resolveBenefitRecordBreakdown(record, todayIso);
+  const { postedAmount, pendingAmount, usedAmount, oldestPendingDate, pendingDays } = breakdown;
+  const remainingAmount = Math.max(0, roundCurrency(benefit.amount - postedAmount - pendingAmount));
+  const effectiveTotalAmount = getEffectiveBenefitTotal(benefit, valuationMode);
+  const effectivePostedAmount = getEffectiveBenefitUsed(benefit, postedAmount, valuationMode);
+  const effectivePendingAmount = getEffectiveBenefitUsed(benefit, pendingAmount, valuationMode);
+  const effectiveUsedAmount = getEffectiveBenefitUsed(benefit, usedAmount, valuationMode);
+  const effectiveRemainingAmount = getEffectiveBenefitRemaining(benefit, usedAmount, valuationMode);
+  const personalTotalAmount = getEffectiveBenefitTotal(benefit, 'personal');
+
+  const postedProgressPercent =
+    benefit.amount > 0 ? Math.min(100, Math.round((postedAmount / benefit.amount) * 100)) : 0;
+  const progressPercent =
+    benefit.amount > 0 ? Math.min(100, Math.round((usedAmount / benefit.amount) * 100)) : 0;
+  const pendingProgressPercent = Math.max(0, progressPercent - postedProgressPercent);
+
+  let status: BenefitRadarStatus;
+  if (record?.skipped) {
+    status = 'skipped';
+  } else if (benefit.amount > 0 && postedAmount >= benefit.amount) {
+    status = 'completed';
+  } else if (benefit.amount > 0 && remainingAmount === 0 && pendingAmount > 0) {
+    status = 'awaiting-credit';
+  } else if (postedAmount > 0 || pendingAmount > 0) {
+    status = 'partial';
+  } else {
+    status = 'pending';
+  }
+
+  return {
+    kind: 'benefit',
+    id: `benefit::${benefit.id}::${cycle.cycleKey}`,
+    benefit,
+    card,
+    cycle,
+    record,
+    postedAmount,
+    pendingAmount,
+    usedAmount,
+    remainingAmount,
+    ...(oldestPendingDate ? { oldestPendingDate } : {}),
+    pendingDays: record?.skipped ? 0 : pendingDays,
+    isPendingOverdue: record?.skipped ? false : breakdown.isPendingOverdue,
+    effectiveTotalAmount,
+    effectivePostedAmount,
+    effectivePendingAmount,
+    effectiveUsedAmount,
+    effectiveRemainingAmount,
+    personalTotalAmount,
+    postedProgressPercent,
+    pendingProgressPercent,
+    progressPercent,
+    status,
+    daysRemaining: cycle.daysRemaining,
+    urgency: cycle.urgency,
+  };
 }
 
 function isRecordInYear(record: BenefitRecord, currentYear: number): boolean {
@@ -213,6 +446,8 @@ export function buildDashboardSnapshot(
   const activeBenefitMap = new Map<string, Benefit>();
 
   const allActiveItems: RadarItem[] = [];
+  const allAwaitingCreditOnlyItems: BenefitRadarItem[] = [];
+  const allPendingCreditItems: BenefitRadarItem[] = [];
   const allResolvedItems: RadarItem[] = [];
 
   for (const benefit of data.benefits) {
@@ -225,49 +460,18 @@ export function buildDashboardSnapshot(
     const cycle = calculateBenefitCycle(benefit, card.anniversaryDate, todayIso);
     const recordKey = makeBenefitRecordKey(benefit.id, cycle.cycleKey);
     const record = data.benefitRecords[recordKey];
-    const usedAmount = record ? Math.max(0, roundCurrency(record.usedAmount)) : 0;
-    const remainingAmount = Math.max(0, roundCurrency(benefit.amount - usedAmount));
-    const effectiveTotalAmount = getEffectiveBenefitTotal(benefit, valuationMode);
-    const effectiveUsedAmount = getEffectiveBenefitUsed(benefit, usedAmount, valuationMode);
-    const effectiveRemainingAmount = getEffectiveBenefitRemaining(benefit, usedAmount, valuationMode);
-    const personalTotalAmount = getEffectiveBenefitTotal(benefit, 'personal');
-    const progressPercent =
-      benefit.amount > 0 ? Math.min(100, Math.round((usedAmount / benefit.amount) * 100)) : 0;
+    const item = buildBenefitRadarItem(benefit, card, record, todayIso, valuationMode);
 
-    let status: BenefitRadarStatus;
-    if (record?.skipped) {
-      status = 'skipped';
-    } else if (benefit.amount > 0 && usedAmount >= benefit.amount) {
-      status = 'completed';
-    } else if (usedAmount > 0) {
-      status = 'partial';
-    } else {
-      status = 'pending';
-    }
-
-    const item: BenefitRadarItem = {
-      kind: 'benefit',
-      id: `benefit::${benefit.id}::${cycle.cycleKey}`,
-      benefit,
-      card,
-      cycle,
-      record,
-      usedAmount,
-      remainingAmount,
-      effectiveTotalAmount,
-      effectiveUsedAmount,
-      effectiveRemainingAmount,
-      personalTotalAmount,
-      progressPercent,
-      status,
-      daysRemaining: cycle.daysRemaining,
-      urgency: cycle.urgency,
-    };
-
-    if (status === 'completed' || status === 'skipped') {
+    if (item.status === 'completed' || item.status === 'skipped') {
       allResolvedItems.push(item);
+    } else if (item.status === 'awaiting-credit') {
+      allAwaitingCreditOnlyItems.push(item);
+      allPendingCreditItems.push(item);
     } else {
       allActiveItems.push(item);
+      if (item.pendingAmount > 0) {
+        allPendingCreditItems.push(item);
+      }
     }
   }
 
@@ -313,9 +517,12 @@ export function buildDashboardSnapshot(
   }
 
   // KPI calculations (always reflect the full portfolio under the active valuationMode, independent of UI filters)
+  // Rigorous accounting: ONLY confirmed posted amounts count toward annual redeemed & recovery rate;
+  // pending credit amounts are tracked separately so users stay informed without inflating ROI.
   let annualBenefitRedeemed = 0;
+  let annualBenefitPending = 0;
   for (const record of Object.values(data.benefitRecords)) {
-    if (record.skipped || record.usedAmount <= 0) {
+    if (record.skipped) {
       continue;
     }
     const benefit = activeBenefitMap.get(record.benefitId);
@@ -323,11 +530,26 @@ export function buildDashboardSnapshot(
       continue;
     }
     if (isRecordInYear(record, currentYear)) {
-      annualBenefitRedeemed += getEffectiveBenefitUsed(benefit, record.usedAmount, valuationMode);
+      const breakdown = resolveBenefitRecordBreakdown(record, todayIso);
+      if (breakdown.postedAmount > 0) {
+        annualBenefitRedeemed += getEffectiveBenefitUsed(
+          benefit,
+          breakdown.postedAmount,
+          valuationMode,
+        );
+      }
+      if (breakdown.pendingAmount > 0) {
+        annualBenefitPending += getEffectiveBenefitUsed(
+          benefit,
+          breakdown.pendingAmount,
+          valuationMode,
+        );
+      }
     }
   }
 
   const annualRedeemedTotal = roundCurrency(annualBenefitRedeemed + usedVouchersAnnualTotal);
+  const annualPendingTotal = roundCurrency(annualBenefitPending);
   const totalAnnualFee = roundCurrency(
     activeCards.reduce((sum, card) => sum + Math.max(0, card.annualFee), 0),
   );
@@ -339,10 +561,19 @@ export function buildDashboardSnapshot(
     allActiveItems.reduce((sum, item) => sum + getItemValueForSort(item), 0),
   );
   const urgentItemCount = allActiveItems.filter((item) => item.urgency === 'urgent').length;
+  const portfolioPendingCreditCount = allPendingCreditItems.length;
+  const portfolioOverduePendingCount = allPendingCreditItems.filter(
+    (item) => item.isPendingOverdue,
+  ).length;
 
   // Collect available categories in canonical display order (scoped to current cardId filter).
   const presentCategories = new Set<BenefitCategoryKey>();
   for (const item of allActiveItems) {
+    if (matchesCardFilter(item, filter.cardId)) {
+      presentCategories.add(getRadarItemCategory(item));
+    }
+  }
+  for (const item of allAwaitingCreditOnlyItems) {
     if (matchesCardFilter(item, filter.cardId)) {
       presentCategories.add(getRadarItemCategory(item));
     }
@@ -356,12 +587,28 @@ export function buildDashboardSnapshot(
     presentCategories.has(key),
   );
 
-  // Apply user filters
+  // Filtered pending-credit items (always scoped to card & category filters)
+  const filteredPendingCredit = allPendingCreditItems
+    .filter(
+      (item) =>
+        matchesCardFilter(item, filter.cardId) && matchesCategoryFilter(item, filter.category),
+    )
+    .sort(comparePendingItems);
+
+  const overduePendingItems = filteredPendingCredit.filter((item) => item.isPendingOverdue);
+  const awaitingCreditItems = filteredPendingCredit.filter(
+    (item) => item.status === 'awaiting-credit' && !item.isPendingOverdue,
+  );
+  const overduePendingIdSet = new Set(overduePendingItems.map((item) => item.id));
+
+  // Apply user filters to active unspent items.
+  // Exclude items already hoisted into `overduePendingItems` so no card is rendered twice.
   const baseFilteredActive =
-    filter.status === 'completed'
+    filter.status === 'completed' || filter.status === 'pending-credit'
       ? []
       : allActiveItems.filter(
           (item) =>
+            !overduePendingIdSet.has(item.id) &&
             matchesCardFilter(item, filter.cardId) &&
             matchesCategoryFilter(item, filter.category),
         );
@@ -375,7 +622,7 @@ export function buildDashboardSnapshot(
   const hiddenZeroValuedCount = baseFilteredActive.length - filteredActive.length;
 
   const filteredResolved =
-    filter.status === 'available'
+    filter.status === 'available' || filter.status === 'pending-credit'
       ? []
       : allResolvedItems
           .filter(
@@ -405,17 +652,25 @@ export function buildDashboardSnapshot(
     availableCategories,
     kpi: {
       annualRedeemedTotal,
+      annualPendingTotal,
       totalAnnualFee,
       netValue,
       recoveryRate,
       currentCycleRemainingTotal,
       activeItemCount: allActiveItems.length,
       urgentItemCount,
+      pendingCreditCount: portfolioPendingCreditCount,
+      overduePendingCount: portfolioOverduePendingCount,
     },
     activeGroups,
+    pendingCreditItems: filteredPendingCredit,
+    overduePendingItems,
+    awaitingCreditItems,
     resolvedItems: filteredResolved,
     totalActiveCount: filteredActive.length,
     totalResolvedCount: filteredResolved.length,
+    pendingCreditCount: filteredPendingCredit.length,
+    overduePendingCount: overduePendingItems.length,
     zeroValuedActiveCount,
     hiddenZeroValuedCount,
   };

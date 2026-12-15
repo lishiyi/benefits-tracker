@@ -40,6 +40,9 @@ export function CardsView() {
     deleteBenefit,
     redeemBenefitFull,
     redeemBenefitPartial,
+    markBenefitPending,
+    confirmBenefitPending,
+    revertBenefitPending,
     skipBenefit,
     restoreBenefit,
   } = useAppStore();
@@ -129,6 +132,19 @@ export function CardsView() {
 
   const handleRedeemFull = (item: BenefitRadarItem) => {
     redeemBenefitFull(item.benefit.id, item.cycle.cycleKey, item.benefit.amount);
+  };
+
+  const handleMarkPending = (item: BenefitRadarItem) => {
+    const targetAmount = item.remainingAmount > 0 ? item.remainingAmount : item.benefit.amount;
+    markBenefitPending(item.benefit.id, item.cycle.cycleKey, targetAmount);
+  };
+
+  const handleConfirmPending = (item: BenefitRadarItem) => {
+    confirmBenefitPending(item.benefit.id, item.cycle.cycleKey);
+  };
+
+  const handleRevertPending = (item: BenefitRadarItem) => {
+    revertBenefitPending(item.benefit.id, item.cycle.cycleKey);
   };
 
   const handleSkipBenefit = (item: BenefitRadarItem) => {
@@ -273,6 +289,9 @@ export function CardsView() {
                 setDeleteTarget({ kind: 'benefit', card, benefit })
               }
               onRedeemFull={handleRedeemFull}
+              onMarkPending={handleMarkPending}
+              onConfirmPending={handleConfirmPending}
+              onRevertPending={handleRevertPending}
               onOpenPartial={setPartialTarget}
               onSkipBenefit={handleSkipBenefit}
               onRestoreBenefit={handleRestoreBenefit}

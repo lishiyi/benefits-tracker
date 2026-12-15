@@ -285,6 +285,99 @@ describe('appStoreReducer', () => {
     expect(replaced.data).toEqual(remotePayload);
     expect(replaced.data.lastModified).toBe(remotePayload.lastModified);
   });
+
+  it('supports full pending -> confirm posted and full pending -> revert back to unused flows', () => {
+    const state = createInitialState();
+    const key = makeBenefitRecordKey('demo-ben-rideshare', '2026-05');
+
+    // Mark full $15 as pending on 2026-05-01
+    const pendingState = appStoreReducer(state, {
+      type: 'MARK_BENEFIT_PENDING',
+      benefitId: 'demo-ben-rideshare',
+      cycleKey: '2026-05',
+      deltaAmount: 15,
+      spentDate: '2026-05-01',
+      note: 'Airport ride',
+      now: '2026-05-01T12:00:00.000Z',
+    });
+
+    const pendingRecord = pendingState.data.benefitRecords[key];
+    expect(pendingRecord?.usedAmount).toBe(15);
+    expect(pendingRecord?.status).toBe('pending');
+    expect(pendingRecord?.spentDate).toBe('2026-05-01');
+    expect(pendingRecord?.entries).toHaveLength(1);
+    expect(pendingRecord?.entries?.[0]?.status).toBe('pending');
+
+    // Confirm posted -> status becomes posted & timestamp updates
+    const confirmedState = appStoreReducer(pendingState, {
+      type: 'CONFIRM_BENEFIT_PENDING',
+      benefitId: 'demo-ben-rideshare',
+      cycleKey: '2026-05',
+      now: '2026-05-08T09:00:00.000Z',
+    });
+    const confirmedRecord = confirmedState.data.benefitRecords[key];
+    expect(confirmedRecord?.usedAmount).toBe(15);
+    expect(confirmedRecord?.status).toBe('posted');
+    expect(confirmedRecord?.spentDate).toBeUndefined();
+    expect(confirmedRecord?.updatedAt).toBe('2026-05-08T09:00:00.000Z');
+    expect(confirmedRecord?.entries?.[0]?.status).toBe('posted');
+    expect(confirmedRecord?.entries?.[0]?.updatedAt).toBe('2026-05-08T09:00:00.000Z');
+
+    // Revert full pending -> removes record completely so benefit returns to unused
+    const revertedState = appStoreReducer(pendingState, {
+      type: 'REVERT_BENEFIT_PENDING',
+      benefitId: 'demo-ben-rideshare',
+      cycleKey: '2026-05',
+      now: '2026-05-02T10:00:00.000Z',
+    });
+    expect(revertedState.data.benefitRecords[key]).toBeUndefined();
+    expect(revertedState.data.lastModified).toBe('2026-05-02T10:00:00.000Z');
+  });
+
+  it('preserves prior posted amount when adding and reverting partial pending redemption', () => {
+    const state = createInitialState();
+    const key = makeBenefitRecordKey('demo-ben-dining-quarterly', '2026-Q2');
+    // Starts with legacy $30 posted (no status/entries)
+    expect(state.data.benefitRecords[key]?.usedAmount).toBe(30);
+    expect(state.data.benefitRecords[key]?.status).toBeUndefined();
+
+    // Add $20 partial pending on 2026-05-10
+    const withPartialPending = appStoreReducer(state, {
+      type: 'REDEEM_BENEFIT_PARTIAL',
+      benefitId: 'demo-ben-dining-quarterly',
+      cycleKey: '2026-Q2',
+      deltaAmount: 20,
+      status: 'pending',
+      spentDate: '2026-05-10',
+      note: 'Pending dinner charge',
+      now: '2026-05-10T18:00:00.000Z',
+    });
+
+    const mixedRecord = withPartialPending.data.benefitRecords[key];
+    expect(mixedRecord?.usedAmount).toBe(50);
+    expect(mixedRecord?.status).toBe('pending');
+    expect(mixedRecord?.spentDate).toBe('2026-05-10');
+    expect(mixedRecord?.entries).toHaveLength(2);
+    expect(mixedRecord?.entries?.[0]?.amount).toBe(30);
+    expect(mixedRecord?.entries?.[0]?.status).toBe('posted');
+    expect(mixedRecord?.entries?.[1]?.amount).toBe(20);
+    expect(mixedRecord?.entries?.[1]?.status).toBe('pending');
+
+    // Revert pending -> rolls back only the $20 pending, keeping $30 posted intact!
+    const revertedPartial = appStoreReducer(withPartialPending, {
+      type: 'REVERT_BENEFIT_PENDING',
+      benefitId: 'demo-ben-dining-quarterly',
+      cycleKey: '2026-Q2',
+      now: '2026-05-11T10:00:00.000Z',
+    });
+
+    const afterRevert = revertedPartial.data.benefitRecords[key];
+    expect(afterRevert?.usedAmount).toBe(30);
+    expect(afterRevert?.status).toBe('posted');
+    expect(afterRevert?.spentDate).toBeUndefined();
+    expect(afterRevert?.entries).toHaveLength(1);
+    expect(afterRevert?.entries?.[0]?.amount).toBe(30);
+  });
 });
 
 

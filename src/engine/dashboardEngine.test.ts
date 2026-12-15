@@ -5,7 +5,10 @@ import {
   makeBenefitRecordKey,
   type AppData,
 } from '../types/models';
-import { buildDashboardSnapshot } from './dashboardEngine';
+import {
+  buildDashboardSnapshot,
+  resolveBenefitRecordBreakdown,
+} from './dashboardEngine';
 
 function createFixtureData(): AppData {
   return {
@@ -371,5 +374,195 @@ describe('buildDashboardSnapshot', () => {
       ...hiddenZeroSnap.activeGroups.normal,
     ].map((item) => item.id);
     expect(activeIds.some((id) => id.includes('ben-zero'))).toBe(false);
+  });
+
+  it('treats legacy benefit records without status as posted with zero pending amount', () => {
+    const breakdown = resolveBenefitRecordBreakdown(
+      {
+        benefitId: 'ben-legacy',
+        cycleKey: '2026-06',
+        usedAmount: 75,
+        skipped: false,
+        updatedAt: '2026-06-05T10:00:00.000Z',
+      },
+      '2026-06-26',
+    );
+    expect(breakdown).toEqual({
+      postedAmount: 75,
+      pendingAmount: 0,
+      usedAmount: 75,
+      pendingDays: 0,
+      isPendingOverdue: false,
+    });
+  });
+
+  it('distinguishes pendingDays === 13 (normal pending) vs pendingDays === 14 (isPendingOverdue alert)', () => {
+    const fixture = createFixtureData();
+    const baseData: AppData = {
+      ...fixture,
+      cards: [fixture.cards[0]!],
+      benefits: [
+        {
+          id: 'ben-full-pending',
+          cardId: 'card-active',
+          title: 'Monthly Dining Credit',
+          category: '餐饮',
+          amount: 50,
+          currency: 'USD',
+          frequency: 'monthly',
+        },
+      ],
+      benefitRecords: {
+        [makeBenefitRecordKey('ben-full-pending', '2026-06')]: {
+          benefitId: 'ben-full-pending',
+          cycleKey: '2026-06',
+          usedAmount: 50,
+          status: 'pending',
+          spentDate: '2026-06-01',
+          entries: [
+            {
+              amount: 50,
+              status: 'pending',
+              spentDate: '2026-06-01',
+              updatedAt: '2026-06-01T12:00:00.000Z',
+            },
+          ],
+          skipped: false,
+          updatedAt: '2026-06-01T12:00:00.000Z',
+        },
+      },
+      vouchers: [],
+    };
+
+    // Day 13: 2026-06-01 -> 2026-06-14 === 13 days -> normal pending (not overdue)
+    const day13 = buildDashboardSnapshot(baseData, '2026-06-14', {
+      cardId: 'all',
+      status: 'available',
+    });
+    expect(day13.pendingCreditCount).toBe(1);
+    expect(day13.overduePendingCount).toBe(0);
+    expect(day13.overduePendingItems).toHaveLength(0);
+    expect(day13.awaitingCreditItems).toHaveLength(1);
+    // In 'available' filter, non-overdue fully-spent awaiting-credit item is not mixed into urgent countdown
+    expect(day13.totalActiveCount).toBe(0);
+    expect(day13.kpi.annualRedeemedTotal).toBe(0);
+    expect(day13.kpi.annualPendingTotal).toBe(50);
+    expect(day13.kpi.currentCycleRemainingTotal).toBe(0);
+
+    const item13 = day13.pendingCreditItems[0]!;
+    expect(item13.postedAmount).toBe(0);
+    expect(item13.pendingAmount).toBe(50);
+    expect(item13.remainingAmount).toBe(0);
+    expect(item13.oldestPendingDate).toBe('2026-06-01');
+    expect(item13.pendingDays).toBe(13);
+    expect(item13.isPendingOverdue).toBe(false);
+    expect(item13.status).toBe('awaiting-credit');
+
+    // Day 14: 2026-06-01 -> 2026-06-15 === 14 days -> triggers isPendingOverdue alert!
+    const day14 = buildDashboardSnapshot(baseData, '2026-06-15', {
+      cardId: 'all',
+      status: 'available',
+    });
+    expect(day14.pendingCreditCount).toBe(1);
+    expect(day14.overduePendingCount).toBe(1);
+    expect(day14.overduePendingItems).toHaveLength(1);
+    expect(day14.awaitingCreditItems).toHaveLength(0);
+
+    const item14 = day14.overduePendingItems[0]!;
+    expect(item14.pendingDays).toBe(14);
+    expect(item14.isPendingOverdue).toBe(true);
+    expect(item14.status).toBe('awaiting-credit');
+  });
+
+  it('computes mixed posted + pending + remaining amounts accurately across face and personal valuation modes', () => {
+    const fixture = createFixtureData();
+    const mixedData: AppData = {
+      ...fixture,
+      cards: [fixture.cards[0]!], // annualFee: 500
+      benefits: [
+        {
+          id: 'ben-mixed',
+          cardId: 'card-active',
+          title: 'Semi-Annual Hotel Credit',
+          category: '酒店',
+          amount: 100,
+          personalValue: 60, // 60% personal valuation
+          currency: 'USD',
+          frequency: 'semi-annual',
+        },
+      ],
+      benefitRecords: {
+        [makeBenefitRecordKey('ben-mixed', '2026-H1')]: {
+          benefitId: 'ben-mixed',
+          cycleKey: '2026-H1',
+          usedAmount: 50,
+          status: 'pending',
+          spentDate: '2026-06-05',
+          entries: [
+            {
+              amount: 20,
+              status: 'posted',
+              spentDate: '2026-05-01',
+              updatedAt: '2026-05-05T10:00:00.000Z',
+            },
+            {
+              amount: 10,
+              status: 'pending',
+              spentDate: '2026-06-12',
+              updatedAt: '2026-06-12T10:00:00.000Z',
+            },
+            {
+              amount: 20,
+              status: 'pending',
+              spentDate: '2026-06-05', // earliest pending date -> 10 days on 2026-06-15
+              updatedAt: '2026-06-05T10:00:00.000Z',
+            },
+          ],
+          skipped: false,
+          updatedAt: '2026-06-12T10:00:00.000Z',
+        },
+      },
+      vouchers: [],
+    };
+
+    // Face valuation mode
+    const faceSnap = buildDashboardSnapshot(mixedData, '2026-06-15', {
+      cardId: 'all',
+      status: 'all',
+      valuationMode: 'face',
+    });
+    expect(faceSnap.kpi.annualRedeemedTotal).toBe(20); // strictly posted only
+    expect(faceSnap.kpi.annualPendingTotal).toBe(30); // pending footnote
+    expect(faceSnap.kpi.recoveryRate).toBe(4); // 20 / 500 = 4%
+    expect(faceSnap.kpi.currentCycleRemainingTotal).toBe(50); // unspent remaining only
+
+    const faceItem = faceSnap.pendingCreditItems[0]!;
+    expect(faceItem.postedAmount).toBe(20);
+    expect(faceItem.pendingAmount).toBe(30);
+    expect(faceItem.remainingAmount).toBe(50);
+    expect(faceItem.oldestPendingDate).toBe('2026-06-05');
+    expect(faceItem.pendingDays).toBe(10);
+    expect(faceItem.isPendingOverdue).toBe(false);
+    expect(faceItem.status).toBe('partial');
+    expect(faceItem.postedProgressPercent).toBe(20);
+    expect(faceItem.pendingProgressPercent).toBe(30);
+    expect(faceItem.progressPercent).toBe(50);
+
+    // Personal valuation mode (60% ratio): posted = $12, pending = $18, remaining = $30
+    const personalSnap = buildDashboardSnapshot(mixedData, '2026-06-15', {
+      cardId: 'all',
+      status: 'pending-credit',
+      valuationMode: 'personal',
+    });
+    expect(personalSnap.kpi.annualRedeemedTotal).toBe(12);
+    expect(personalSnap.kpi.annualPendingTotal).toBe(18);
+    expect(personalSnap.kpi.recoveryRate).toBe(2.4); // 12 / 500 = 2.4%
+    expect(personalSnap.kpi.currentCycleRemainingTotal).toBe(30);
+    expect(personalSnap.totalActiveCount).toBe(0);
+    expect(personalSnap.totalResolvedCount).toBe(0);
+    expect(personalSnap.pendingCreditItems).toHaveLength(1);
+    expect(personalSnap.pendingCreditItems[0]?.effectivePostedAmount).toBe(12);
+    expect(personalSnap.pendingCreditItems[0]?.effectivePendingAmount).toBe(18);
+    expect(personalSnap.pendingCreditItems[0]?.effectiveRemainingAmount).toBe(30);
   });
 });

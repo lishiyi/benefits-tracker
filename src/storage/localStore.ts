@@ -5,6 +5,7 @@ import {
   type Benefit,
   type BenefitFrequency,
   type BenefitRecord,
+  type BenefitRedemptionStatus,
   type Card,
   type Voucher,
   type VoucherStatus,
@@ -65,6 +66,11 @@ const VALID_VOUCHER_STATUSES: ReadonlySet<string> = new Set<VoucherStatus>([
   'expired',
 ]);
 
+const VALID_REDEMPTION_STATUSES: ReadonlySet<string> = new Set<BenefitRedemptionStatus>([
+  'posted',
+  'pending',
+]);
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -123,6 +129,25 @@ function isValidBenefit(value: unknown): value is Benefit {
   );
 }
 
+function isOptionalRedemptionStatus(value: unknown): value is BenefitRedemptionStatus | undefined {
+  return value === undefined || (typeof value === 'string' && VALID_REDEMPTION_STATUSES.has(value));
+}
+
+function isValidRedemptionEntry(value: unknown): boolean {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return (
+    typeof value.amount === 'number' &&
+    Number.isFinite(value.amount) &&
+    value.amount >= 0 &&
+    isOptionalRedemptionStatus(value.status) &&
+    isOptionalString(value.spentDate) &&
+    isOptionalString(value.updatedAt) &&
+    isOptionalString(value.note)
+  );
+}
+
 function isValidBenefitRecord(value: unknown): value is BenefitRecord {
   if (!isPlainObject(value)) {
     return false;
@@ -131,6 +156,10 @@ function isValidBenefitRecord(value: unknown): value is BenefitRecord {
     typeof value.benefitId === 'string' &&
     typeof value.cycleKey === 'string' &&
     isFiniteNumber(value.usedAmount) &&
+    isOptionalRedemptionStatus(value.status) &&
+    isOptionalString(value.spentDate) &&
+    (value.entries === undefined ||
+      (Array.isArray(value.entries) && value.entries.every(isValidRedemptionEntry))) &&
     typeof value.skipped === 'boolean' &&
     typeof value.updatedAt === 'string' &&
     isOptionalString(value.note)

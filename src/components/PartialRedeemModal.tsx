@@ -1,23 +1,39 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { X } from 'lucide-react';
+import { CalendarDays, CheckCircle2, Hourglass, X } from 'lucide-react';
+import { formatCalendarDate, parseDateInput } from '../engine/cycleEngine';
 import type { BenefitRadarItem } from '../engine/dashboardEngine';
+import type { BenefitRedemptionStatus } from '../types/models';
 import { formatMoney } from '../utils/formatters';
 
 interface PartialRedeemModalProps {
   item: BenefitRadarItem | null;
   onClose: () => void;
-  onConfirm: (benefitId: string, cycleKey: string, deltaAmount: number, note?: string) => void;
+  onConfirm: (
+    benefitId: string,
+    cycleKey: string,
+    deltaAmount: number,
+    note?: string,
+    options?: { status?: BenefitRedemptionStatus; spentDate?: string },
+  ) => void;
+}
+
+function getTodayIso(): string {
+  return formatCalendarDate(parseDateInput(new Date()));
 }
 
 export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemModalProps) {
   const [amountInput, setAmountInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
+  const [redemptionStatus, setRedemptionStatus] = useState<BenefitRedemptionStatus>('posted');
+  const [spentDateInput, setSpentDateInput] = useState<string>(getTodayIso);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (item) {
       setAmountInput('');
       setNoteInput(item.record?.note ?? '');
+      setRedemptionStatus('posted');
+      setSpentDateInput(getTodayIso());
       setError(null);
     }
   }, [item]);
@@ -39,9 +55,20 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
 
   const parsedDelta = Number(amountInput);
   const validDelta = Number.isFinite(parsedDelta) && parsedDelta > 0 ? parsedDelta : 0;
-  const previewUsed = Math.round((item.usedAmount + validDelta) * 100) / 100;
-  const previewPercent =
-    item.benefit.amount > 0 ? Math.min(100, Math.round((previewUsed / item.benefit.amount) * 100)) : 0;
+  const previewPosted =
+    Math.round((item.postedAmount + (redemptionStatus === 'posted' ? validDelta : 0)) * 100) / 100;
+  const previewPending =
+    Math.round((item.pendingAmount + (redemptionStatus === 'pending' ? validDelta : 0)) * 100) / 100;
+  const previewUsed = Math.round((previewPosted + previewPending) * 100) / 100;
+  const previewPostedPercent =
+    item.benefit.amount > 0
+      ? Math.min(100, Math.round((previewPosted / item.benefit.amount) * 100))
+      : 0;
+  const previewTotalPercent =
+    item.benefit.amount > 0
+      ? Math.min(100, Math.round((previewUsed / item.benefit.amount) * 100))
+      : 0;
+  const previewPendingPercent = Math.max(0, previewTotalPercent - previewPostedPercent);
   const previewRemaining = Math.max(0, Math.round((item.benefit.amount - previewUsed) * 100) / 100);
 
   const quickPresets = [10, 25, 50].filter((preset) => preset < item.remainingAmount);
@@ -52,7 +79,19 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
       setError('请输入大于 0 的本次核销金额');
       return;
     }
-    onConfirm(item.benefit.id, item.cycle.cycleKey, parsedDelta, noteInput);
+    const resolvedDate = spentDateInput.trim() || getTodayIso();
+    if (redemptionStatus === 'pending') {
+      try {
+        parseDateInput(resolvedDate);
+      } catch {
+        setError('请选择有效的消费日期');
+        return;
+      }
+    }
+    onConfirm(item.benefit.id, item.cycle.cycleKey, parsedDelta, noteInput, {
+      status: redemptionStatus,
+      spentDate: redemptionStatus === 'pending' ? resolvedDate : undefined,
+    });
     onClose();
   };
 
@@ -93,13 +132,28 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
 
         {/* Live Progress Preview */}
         <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
-          <div className="flex items-baseline justify-between text-xs">
+          <div className="flex flex-wrap items-baseline justify-between gap-1 text-xs">
             <span className="text-slate-600 dark:text-slate-300">
-              已用{' '}
-              <strong className="font-semibold text-slate-900 tabular-nums dark:text-white">
-                {formatMoney(previewUsed, item.benefit.currency)}
-              </strong>{' '}
-              / {formatMoney(item.benefit.amount, item.benefit.currency)}
+              {previewPending > 0 ? (
+                <>
+                  已到账{' '}
+                  <strong className="font-semibold text-slate-900 tabular-nums dark:text-white">
+                    {formatMoney(previewPosted, item.benefit.currency)}
+                  </strong>
+                  {' · '}待到账{' '}
+                  <strong className="font-semibold text-sky-700 tabular-nums dark:text-sky-300">
+                    {formatMoney(previewPending, item.benefit.currency)}
+                  </strong>
+                </>
+              ) : (
+                <>
+                  已用{' '}
+                  <strong className="font-semibold text-slate-900 tabular-nums dark:text-white">
+                    {formatMoney(previewUsed, item.benefit.currency)}
+                  </strong>{' '}
+                  / {formatMoney(item.benefit.amount, item.benefit.currency)}
+                </>
+              )}
             </span>
             <span className="font-medium text-slate-500 tabular-nums dark:text-slate-400">
               {validDelta > 0
@@ -107,23 +161,77 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
                 : `剩余 ${formatMoney(item.remainingAmount, item.benefit.currency)}`}
             </span>
           </div>
-          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-            <div
-              className={`h-full rounded-full transition-all duration-200 ${
-                previewPercent >= 100 ? 'bg-emerald-500' : 'bg-slate-800 dark:bg-slate-200'
-              }`}
-              style={{ width: `${previewPercent}%` }}
-            />
+          <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+            {previewPostedPercent > 0 && (
+              <div
+                className={`h-full transition-all duration-200 ${
+                  previewPostedPercent >= 100
+                    ? 'bg-emerald-500'
+                    : 'bg-slate-800 dark:bg-slate-200'
+                }`}
+                style={{ width: `${previewPostedPercent}%` }}
+              />
+            )}
+            {previewPendingPercent > 0 && (
+              <div
+                className="h-full bg-sky-400/80 transition-all duration-200 dark:bg-sky-400/70"
+                style={{ width: `${previewPendingPercent}%` }}
+              />
+            )}
           </div>
         </div>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+          {/* Redemption Status Selector */}
+          <div>
+            <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              报销到账状态
+            </span>
+            <div
+              role="group"
+              aria-label="报销到账状态"
+              className="mt-1.5 grid grid-cols-2 gap-2"
+            >
+              <button
+                type="button"
+                onClick={() => setRedemptionStatus('posted')}
+                aria-pressed={redemptionStatus === 'posted'}
+                className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+                  redemptionStatus === 'posted'
+                    ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                已直接到账
+              </button>
+              <button
+                type="button"
+                onClick={() => setRedemptionStatus('pending')}
+                aria-pressed={redemptionStatus === 'pending'}
+                className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+                  redemptionStatus === 'pending'
+                    ? 'border-sky-600 bg-sky-600 text-white dark:border-sky-500 dark:bg-sky-500 dark:text-slate-950'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Hourglass className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                已消费待到账
+              </button>
+            </div>
+            {redemptionStatus === 'pending' && (
+              <p className="mt-1.5 text-[11px] text-sky-700 dark:text-sky-300">
+                暂不计入年度回本，超过 14 天未确认到账将自动标黄提醒核对账单。
+              </p>
+            )}
+          </div>
+
           <div>
             <label
               htmlFor="partial-amount-input"
               className="block text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              本次花费金额（累加到已有 {formatMoney(item.usedAmount, item.benefit.currency)}）
+              本次花费金额（当前已用 {formatMoney(item.usedAmount, item.benefit.currency)}）
             </label>
             <div className="relative mt-1.5">
               <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm font-medium text-slate-400">
@@ -176,6 +284,28 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
             {error && <p className="mt-1.5 text-xs text-rose-600 dark:text-rose-400">{error}</p>}
           </div>
 
+          {redemptionStatus === 'pending' && (
+            <div>
+              <label
+                htmlFor="partial-spent-date-input"
+                className="flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                <CalendarDays className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                刷卡消费日期
+              </label>
+              <input
+                id="partial-spent-date-input"
+                type="date"
+                value={spentDateInput}
+                onChange={(e) => {
+                  setSpentDateInput(e.target.value);
+                  if (error) setError(null);
+                }}
+                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums outline-none transition-colors focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-sky-400"
+              />
+            </div>
+          )}
+
           <div>
             <label
               htmlFor="partial-note-input"
@@ -204,9 +334,13 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
             </button>
             <button
               type="submit"
-              className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+              className={`rounded-xl px-4 py-2 text-sm font-medium transition-colors ${
+                redemptionStatus === 'pending'
+                  ? 'bg-sky-600 text-white hover:bg-sky-700 dark:bg-sky-500 dark:text-slate-950 dark:hover:bg-sky-400'
+                  : 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200'
+              }`}
             >
-              确认累加核销
+              {redemptionStatus === 'pending' ? '记为待到账' : '确认累加核销'}
             </button>
           </div>
         </form>

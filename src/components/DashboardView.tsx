@@ -1,9 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Database,
+  Hourglass,
   Radar,
   Sparkles,
   Trash2,
@@ -147,6 +149,14 @@ export function computeSectionSubtotal(items: readonly RadarItem[]): number {
   return Math.round(total * 100) / 100;
 }
 
+export function computePendingSubtotal(items: readonly BenefitRadarItem[]): number {
+  const total = items.reduce(
+    (sum, item) => sum + (item.effectivePendingAmount ?? item.pendingAmount),
+    0,
+  );
+  return Math.round(total * 100) / 100;
+}
+
 export function isSectionCollapsed<T extends string>(
   key: T,
   collapsedSections: readonly T[],
@@ -191,6 +201,9 @@ export function DashboardView() {
     setValuationMode,
     redeemBenefitFull,
     redeemBenefitPartial,
+    markBenefitPending,
+    confirmBenefitPending,
+    revertBenefitPending,
     skipBenefit,
     restoreBenefit,
     markVoucherUsed,
@@ -204,6 +217,7 @@ export function DashboardView() {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [groupBy, setGroupBy] = useState<RadarGroupBy>(() => readRadarGroupBy());
   const [hideZeroValued, setHideZeroValued] = useState<boolean>(() => readHideZeroValued());
+  const [awaitingExpanded, setAwaitingExpanded] = useState<boolean>(true);
   const [resolvedExpanded, setResolvedExpanded] = useState<boolean>(false);
   const [partialTarget, setPartialTarget] = useState<BenefitRadarItem | null>(null);
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
@@ -303,6 +317,19 @@ export function DashboardView() {
     redeemBenefitFull(item.benefit.id, item.cycle.cycleKey, item.benefit.amount);
   };
 
+  const handleMarkPending = (item: BenefitRadarItem) => {
+    const targetAmount = item.remainingAmount > 0 ? item.remainingAmount : item.benefit.amount;
+    markBenefitPending(item.benefit.id, item.cycle.cycleKey, targetAmount);
+  };
+
+  const handleConfirmPending = (item: BenefitRadarItem) => {
+    confirmBenefitPending(item.benefit.id, item.cycle.cycleKey);
+  };
+
+  const handleRevertPending = (item: BenefitRadarItem) => {
+    revertBenefitPending(item.benefit.id, item.cycle.cycleKey);
+  };
+
   const handleSkipBenefit = (item: BenefitRadarItem) => {
     skipBenefit(item.benefit.id, item.cycle.cycleKey);
   };
@@ -327,6 +354,9 @@ export function DashboardView() {
       expanded={expandedItemId === item.id}
       onToggleExpand={() => handleToggleItemExpand(item.id)}
       onRedeemFull={handleRedeemFull}
+      onMarkPending={handleMarkPending}
+      onConfirmPending={handleConfirmPending}
+      onRevertPending={handleRevertPending}
       onOpenPartial={setPartialTarget}
       onSkipBenefit={handleSkipBenefit}
       onRestoreBenefit={handleRestoreBenefit}
@@ -420,12 +450,90 @@ export function DashboardView() {
         hideZeroValued={hideZeroValued}
         onToggleHideZeroValued={handleToggleHideZeroValued}
         zeroValuedCount={snapshot.zeroValuedActiveCount}
+        pendingCreditCount={snapshot.pendingCreditCount}
+        overduePendingCount={snapshot.overduePendingCount}
       />
 
+      {/* Pending Credit Filter View ("待到账") */}
+      {statusFilter === 'pending-credit' && (
+        <div className="space-y-3">
+          {snapshot.pendingCreditItems.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200 bg-white px-6 py-10 text-center dark:border-slate-800 dark:bg-slate-900">
+              <Hourglass
+                className="mx-auto h-8 w-8 text-sky-500"
+                aria-hidden="true"
+              />
+              <p className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
+                当前筛选下没有待到账项目
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                刷卡消费后可在福利卡片中点击「已刷待到账」，方便追踪银行报销进度。
+              </p>
+            </div>
+          ) : (
+            <section aria-label="待到账追踪" className="space-y-2">
+              <div className="flex items-center justify-between gap-2 px-1 py-1">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Hourglass
+                    className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400"
+                    aria-hidden="true"
+                  />
+                  <h2 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                    已消费 · 待到账
+                  </h2>
+                  {snapshot.overduePendingCount > 0 && (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 tabular-nums dark:bg-amber-950/80 dark:text-amber-300">
+                      <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                      {snapshot.overduePendingCount} 项超 14 天
+                    </span>
+                  )}
+                </span>
+                <span className="shrink-0 rounded-full bg-sky-50 px-2 py-0.5 text-xs font-semibold text-sky-700 tabular-nums dark:bg-sky-950/60 dark:text-sky-300">
+                  {formatMoney(computePendingSubtotal(snapshot.pendingCreditItems))} ·{' '}
+                  {snapshot.pendingCreditItems.length} 项
+                </span>
+              </div>
+              <div className="space-y-2">{snapshot.pendingCreditItems.map(renderItem)}</div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* Overdue Pending Reconciliation Alert Section (Always Prominent in "全部" and "待用") */}
+      {(statusFilter === 'all' || statusFilter === 'available') &&
+        snapshot.overduePendingItems.length > 0 && (
+          <section
+            aria-label="待到账核对预警"
+            className="space-y-2 rounded-2xl border border-amber-200/90 bg-amber-50/50 p-2.5 dark:border-amber-900/70 dark:bg-amber-950/20 sm:p-3"
+          >
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <AlertTriangle
+                  className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+                  aria-hidden="true"
+                />
+                <h2 className="truncate text-sm font-semibold text-amber-900 dark:text-amber-200">
+                  待到账核对
+                </h2>
+                <span className="hidden text-xs text-amber-700 dark:text-amber-400 sm:inline">
+                  已超 14 天未确认，建议核对账单
+                </span>
+              </span>
+              <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800 tabular-nums dark:bg-amber-950/80 dark:text-amber-300">
+                {formatMoney(computePendingSubtotal(snapshot.overduePendingItems))} ·{' '}
+                {snapshot.overduePendingItems.length} 项
+              </span>
+            </div>
+            <div className="space-y-2">{snapshot.overduePendingItems.map(renderItem)}</div>
+          </section>
+        )}
+
       {/* Active Items (Grouped by Urgency or Category) */}
-      {statusFilter !== 'completed' && (
+      {(statusFilter === 'all' || statusFilter === 'available') && (
         <div className="space-y-3.5">
-          {snapshot.totalActiveCount === 0 ? (
+          {snapshot.totalActiveCount === 0 &&
+          snapshot.overduePendingItems.length === 0 &&
+          (statusFilter === 'available' || snapshot.awaitingCreditItems.length === 0) ? (
             <div className="rounded-2xl border border-slate-200 bg-white px-6 py-10 text-center dark:border-slate-800 dark:bg-slate-900">
               <CheckCircle2
                 className="mx-auto h-8 w-8 text-emerald-500"
@@ -581,8 +689,43 @@ export function DashboardView() {
         </div>
       )}
 
+      {/* Dedicated Awaiting-Credit Section (Non-Overdue Fully-Spent Items in "全部" View) */}
+      {statusFilter === 'all' && snapshot.awaitingCreditItems.length > 0 && (
+        <section
+          aria-label="已消费待到账"
+          className="rounded-2xl border border-sky-200/80 bg-sky-50/35 dark:border-sky-900/60 dark:bg-sky-950/15"
+        >
+          <button
+            type="button"
+            onClick={() => setAwaitingExpanded((prev) => !prev)}
+            aria-expanded={awaitingExpanded}
+            className="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium text-sky-900 transition-colors hover:text-sky-950 dark:text-sky-200 dark:hover:text-white"
+          >
+            <span className="inline-flex items-center gap-2">
+              {awaitingExpanded ? (
+                <ChevronDown className="h-4 w-4 text-sky-500" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-sky-500" aria-hidden="true" />
+              )}
+              <Hourglass className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+              <span>已消费 · 待到账</span>
+            </span>
+            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-semibold text-sky-700 tabular-nums dark:bg-sky-950/80 dark:text-sky-300">
+              {formatMoney(computePendingSubtotal(snapshot.awaitingCreditItems))} ·{' '}
+              {snapshot.awaitingCreditItems.length} 项
+            </span>
+          </button>
+
+          {awaitingExpanded && (
+            <div className="space-y-2 border-t border-sky-200/60 p-3 dark:border-sky-900/50">
+              {snapshot.awaitingCreditItems.map(renderItem)}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Collapsible Completed / Skipped Section */}
-      {statusFilter !== 'available' && snapshot.totalResolvedCount > 0 && (
+      {(statusFilter === 'all' || statusFilter === 'completed') && snapshot.totalResolvedCount > 0 && (
         <section
           aria-label="本周期已完成与已跳过"
           className="rounded-2xl border border-slate-200 bg-white/70 dark:border-slate-800 dark:bg-slate-900/50"

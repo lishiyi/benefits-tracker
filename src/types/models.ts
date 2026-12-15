@@ -25,6 +25,8 @@ export type UrgencyLevel = 'urgent' | 'warning' | 'normal';
 
 export type ValuationMode = 'face' | 'personal';
 
+export type BenefitRedemptionStatus = 'posted' | 'pending';
+
 /** Composite index key for BenefitRecord entries: `${benefitId}::${cycleKey}`. */
 export type BenefitRecordKey = `${string}::${string}`;
 
@@ -62,11 +64,36 @@ export interface Benefit {
   presetBenefitId?: string;
 }
 
+export interface BenefitRedemptionEntry {
+  /** Face amount of this redemption/spend action (>= 0). */
+  amount: number;
+  /** Optional status; omitted defaults to `'posted'` for backward compatibility. */
+  status?: BenefitRedemptionStatus;
+  /** Spend date in `YYYY-MM-DD` format (defaults to local current date when recorded). */
+  spentDate?: string;
+  /** ISO 8601 timestamp when this entry was recorded or confirmed. */
+  updatedAt?: string;
+  /** Optional note for this specific action. */
+  note?: string;
+}
+
 export interface BenefitRecord {
   benefitId: string;
   cycleKey: string;
-  /** Amount redeemed within this cycle (supports partial redemption). */
+  /** Total redeemed/spent amount within this cycle (supports partial redemption). */
   usedAmount: number;
+  /**
+   * Optional status for legacy/single-action records; omitted defaults to `'posted'`.
+   * When `entries` is present, per-entry statuses take precedence.
+   */
+  status?: BenefitRedemptionStatus;
+  /** Optional spend date (`YYYY-MM-DD`) for single-action pending records. */
+  spentDate?: string;
+  /**
+   * Optional per-action redemption ledger supporting mixed `posted` and `pending` partial amounts
+   * (e.g., $20 posted + $30 pending) and oldest pending spend date tracking.
+   */
+  entries?: BenefitRedemptionEntry[];
   /** Indicates the user intentionally skipped this benefit for the current cycle. */
   skipped: boolean;
   /** ISO 8601 timestamp of the latest update. */

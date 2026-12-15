@@ -16,6 +16,8 @@ import {
   type Benefit,
   type BenefitFrequency,
   type BenefitRecord,
+  type BenefitRedemptionEntry,
+  type BenefitRedemptionStatus,
   type Card,
   type Voucher,
   type VoucherStatus,
@@ -66,6 +68,11 @@ const VALID_VOUCHER_STATUSES: ReadonlySet<string> = new Set<VoucherStatus>([
   'active',
   'used',
   'expired',
+]);
+
+const VALID_REDEMPTION_STATUSES: ReadonlySet<string> = new Set<BenefitRedemptionStatus>([
+  'posted',
+  'pending',
 ]);
 
 const MAX_REPORTED_ERRORS = 12;
@@ -161,10 +168,23 @@ export function toCanonicalAppData(data: AppData): AppData {
     const record = data.benefitRecords[key];
     if (!record) continue;
     const normalizedKey = makeBenefitRecordKey(record.benefitId, record.cycleKey);
+    const canonicalEntries: BenefitRedemptionEntry[] | undefined =
+      record.entries && record.entries.length > 0
+        ? record.entries.map((entry) => ({
+            amount: entry.amount,
+            ...(entry.status !== undefined ? { status: entry.status } : {}),
+            ...(entry.spentDate !== undefined ? { spentDate: entry.spentDate } : {}),
+            ...(entry.updatedAt !== undefined ? { updatedAt: entry.updatedAt } : {}),
+            ...(entry.note !== undefined ? { note: entry.note } : {}),
+          }))
+        : undefined;
     benefitRecords[normalizedKey] = {
       benefitId: record.benefitId,
       cycleKey: record.cycleKey,
       usedAmount: record.usedAmount,
+      ...(record.status !== undefined ? { status: record.status } : {}),
+      ...(record.spentDate !== undefined ? { spentDate: record.spentDate } : {}),
+      ...(canonicalEntries !== undefined ? { entries: canonicalEntries } : {}),
       skipped: record.skipped,
       updatedAt: record.updatedAt,
       ...(record.note !== undefined ? { note: record.note } : {}),
@@ -481,12 +501,131 @@ export function validateAppDataBackup(
       pushError(errors, `benefitRecords["${entryKey}"].note 若存在必须是字符串。`);
       continue;
     }
+    if (
+      item.status !== undefined &&
+      (typeof item.status !== 'string' || !VALID_REDEMPTION_STATUSES.has(item.status))
+    ) {
+      pushError(
+        errors,
+        `benefitRecords["${entryKey}"].status ("${String(item.status)}") 必须是 "posted" 或 "pending"。`,
+      );
+      continue;
+    }
+    if (item.spentDate !== undefined) {
+      if (typeof item.spentDate !== 'string') {
+        pushError(
+          errors,
+          `benefitRecords["${entryKey}"].spentDate 若存在必须是 YYYY-MM-DD 字符串。`,
+        );
+        continue;
+      }
+      try {
+        parseDateInput(item.spentDate);
+      } catch {
+        pushError(
+          errors,
+          `benefitRecords["${entryKey}"].spentDate ("${item.spentDate}") 不是合法的 YYYY-MM-DD 日期。`,
+        );
+        continue;
+      }
+    }
+
+    let validatedEntries: BenefitRedemptionEntry[] | undefined;
+    if (item.entries !== undefined) {
+      if (!Array.isArray(item.entries)) {
+        pushError(errors, `benefitRecords["${entryKey}"].entries 若存在必须是数组。`);
+        continue;
+      }
+      let entryInvalid = false;
+      const parsedEntries: BenefitRedemptionEntry[] = [];
+      for (let idx = 0; idx < item.entries.length; idx += 1) {
+        const rawEntry = item.entries[idx];
+        if (!isPlainObject(rawEntry)) {
+          pushError(errors, `benefitRecords["${entryKey}"].entries[${idx}] 必须是对象。`);
+          entryInvalid = true;
+          break;
+        }
+        if (!isNonNegativeFiniteNumber(rawEntry.amount)) {
+          pushError(
+            errors,
+            `benefitRecords["${entryKey}"].entries[${idx}].amount 必须是大于等于 0 的数字。`,
+          );
+          entryInvalid = true;
+          break;
+        }
+        if (
+          rawEntry.status !== undefined &&
+          (typeof rawEntry.status !== 'string' || !VALID_REDEMPTION_STATUSES.has(rawEntry.status))
+        ) {
+          pushError(
+            errors,
+            `benefitRecords["${entryKey}"].entries[${idx}].status ("${String(rawEntry.status)}") 必须是 "posted" 或 "pending"。`,
+          );
+          entryInvalid = true;
+          break;
+        }
+        if (rawEntry.spentDate !== undefined) {
+          if (typeof rawEntry.spentDate !== 'string') {
+            pushError(
+              errors,
+              `benefitRecords["${entryKey}"].entries[${idx}].spentDate 若存在必须是 YYYY-MM-DD 字符串。`,
+            );
+            entryInvalid = true;
+            break;
+          }
+          try {
+            parseDateInput(rawEntry.spentDate);
+          } catch {
+            pushError(
+              errors,
+              `benefitRecords["${entryKey}"].entries[${idx}].spentDate ("${rawEntry.spentDate}") 不是合法的 YYYY-MM-DD 日期。`,
+            );
+            entryInvalid = true;
+            break;
+          }
+        }
+        if (rawEntry.updatedAt !== undefined && !isValidIsoTimestamp(rawEntry.updatedAt)) {
+          pushError(
+            errors,
+            `benefitRecords["${entryKey}"].entries[${idx}].updatedAt 若存在必须是合法的 ISO 时间字符串。`,
+          );
+          entryInvalid = true;
+          break;
+        }
+        if (!isOptionalString(rawEntry.note)) {
+          pushError(
+            errors,
+            `benefitRecords["${entryKey}"].entries[${idx}].note 若存在必须是字符串。`,
+          );
+          entryInvalid = true;
+          break;
+        }
+        parsedEntries.push({
+          amount: rawEntry.amount,
+          ...(rawEntry.status !== undefined
+            ? { status: rawEntry.status as BenefitRedemptionStatus }
+            : {}),
+          ...(rawEntry.spentDate !== undefined ? { spentDate: rawEntry.spentDate } : {}),
+          ...(rawEntry.updatedAt !== undefined ? { updatedAt: rawEntry.updatedAt } : {}),
+          ...(rawEntry.note !== undefined ? { note: rawEntry.note } : {}),
+        });
+      }
+      if (entryInvalid) {
+        continue;
+      }
+      if (parsedEntries.length > 0) {
+        validatedEntries = parsedEntries;
+      }
+    }
 
     const normalizedKey = makeBenefitRecordKey(item.benefitId, item.cycleKey);
     benefitRecords[normalizedKey] = {
       benefitId: item.benefitId,
       cycleKey: item.cycleKey,
       usedAmount: item.usedAmount,
+      ...(item.status !== undefined ? { status: item.status as BenefitRedemptionStatus } : {}),
+      ...(item.spentDate !== undefined ? { spentDate: item.spentDate } : {}),
+      ...(validatedEntries !== undefined ? { entries: validatedEntries } : {}),
       skipped: item.skipped,
       updatedAt: item.updatedAt,
       ...(item.note !== undefined ? { note: item.note } : {}),

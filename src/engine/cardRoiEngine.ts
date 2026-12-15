@@ -8,7 +8,11 @@ import {
   parseDateInput,
   type DateInput,
 } from './cycleEngine';
-import type { BenefitRadarItem, BenefitRadarStatus } from './dashboardEngine';
+import {
+  buildBenefitRadarItem,
+  resolveBenefitRecordBreakdown,
+  type BenefitRadarItem,
+} from './dashboardEngine';
 import {
   makeBenefitRecordKey,
   type AppData,
@@ -20,7 +24,6 @@ import {
   type Voucher,
 } from '../types/models';
 import {
-  getEffectiveBenefitRemaining,
   getEffectiveBenefitTotal,
   getEffectiveBenefitUsed,
   getEffectiveVoucherValue,
@@ -39,8 +42,10 @@ export interface AnniversaryCountdown {
 export interface CardAnnualRoiSummary {
   cardId: string;
   currentYear: number;
-  /** Non-skipped benefit redemptions attributed to `currentYear`. */
+  /** Non-skipped confirmed (posted) benefit redemptions attributed to `currentYear`. */
   benefitRedeemedTotal: number;
+  /** Non-skipped pending (awaiting credit) benefit valuations attributed to `currentYear`. */
+  pendingCreditTotal: number;
   /** Used vouchers linked to this card attributed to `currentYear`. */
   voucherRedeemedTotal: number;
   /** Combined annual redeemed value (`benefitRedeemedTotal + voucherRedeemedTotal`). */
@@ -162,8 +167,9 @@ export function calculateCardAnnualRoi(
   const cardBenefitMap = new Map(cardBenefits.map((benefit) => [benefit.id, benefit]));
 
   let benefitRedeemedTotal = 0;
+  let pendingCreditTotal = 0;
   for (const record of Object.values(benefitRecords)) {
-    if (record.skipped || record.usedAmount <= 0) {
+    if (record.skipped) {
       continue;
     }
     const benefit = cardBenefitMap.get(record.benefitId);
@@ -171,7 +177,21 @@ export function calculateCardAnnualRoi(
       continue;
     }
     if (isRecordInYear(record, currentYear)) {
-      benefitRedeemedTotal += getEffectiveBenefitUsed(benefit, record.usedAmount, valuationMode);
+      const breakdown = resolveBenefitRecordBreakdown(record, todayIso);
+      if (breakdown.postedAmount > 0) {
+        benefitRedeemedTotal += getEffectiveBenefitUsed(
+          benefit,
+          breakdown.postedAmount,
+          valuationMode,
+        );
+      }
+      if (breakdown.pendingAmount > 0) {
+        pendingCreditTotal += getEffectiveBenefitUsed(
+          benefit,
+          breakdown.pendingAmount,
+          valuationMode,
+        );
+      }
     }
   }
 
@@ -187,6 +207,7 @@ export function calculateCardAnnualRoi(
   }
 
   const roundedBenefitRedeemed = roundCurrency(benefitRedeemedTotal);
+  const roundedPendingCredit = roundCurrency(pendingCreditTotal);
   const roundedVoucherRedeemed = roundCurrency(voucherRedeemedTotal);
   const annualRedeemedTotal = roundCurrency(roundedBenefitRedeemed + roundedVoucherRedeemed);
   const annualFee = Math.max(0, roundCurrency(card.annualFee));
@@ -219,6 +240,7 @@ export function calculateCardAnnualRoi(
     cardId: card.id,
     currentYear,
     benefitRedeemedTotal: roundedBenefitRedeemed,
+    pendingCreditTotal: roundedPendingCredit,
     voucherRedeemedTotal: roundedVoucherRedeemed,
     annualRedeemedTotal,
     annualFee,
@@ -246,44 +268,7 @@ function buildBenefitItemsForCard(
     const cycle = calculateBenefitCycle(benefit, card.anniversaryDate, todayIso);
     const recordKey = makeBenefitRecordKey(benefit.id, cycle.cycleKey);
     const record = data.benefitRecords[recordKey];
-    const usedAmount = record ? Math.max(0, roundCurrency(record.usedAmount)) : 0;
-    const remainingAmount = Math.max(0, roundCurrency(benefit.amount - usedAmount));
-    const effectiveTotalAmount = getEffectiveBenefitTotal(benefit, valuationMode);
-    const effectiveUsedAmount = getEffectiveBenefitUsed(benefit, usedAmount, valuationMode);
-    const effectiveRemainingAmount = getEffectiveBenefitRemaining(benefit, usedAmount, valuationMode);
-    const personalTotalAmount = getEffectiveBenefitTotal(benefit, 'personal');
-    const progressPercent =
-      benefit.amount > 0 ? Math.min(100, Math.round((usedAmount / benefit.amount) * 100)) : 0;
-
-    let status: BenefitRadarStatus;
-    if (record?.skipped) {
-      status = 'skipped';
-    } else if (benefit.amount > 0 && usedAmount >= benefit.amount) {
-      status = 'completed';
-    } else if (usedAmount > 0) {
-      status = 'partial';
-    } else {
-      status = 'pending';
-    }
-
-    items.push({
-      kind: 'benefit',
-      id: `benefit::${benefit.id}::${cycle.cycleKey}`,
-      benefit,
-      card,
-      cycle,
-      record,
-      usedAmount,
-      remainingAmount,
-      effectiveTotalAmount,
-      effectiveUsedAmount,
-      effectiveRemainingAmount,
-      personalTotalAmount,
-      progressPercent,
-      status,
-      daysRemaining: cycle.daysRemaining,
-      urgency: cycle.urgency,
-    });
+    items.push(buildBenefitRadarItem(benefit, card, record, todayIso, valuationMode));
   }
 
   return items.sort((a, b) => {

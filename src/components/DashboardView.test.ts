@@ -3,6 +3,7 @@ import type { BenefitRadarItem, VoucherRadarItem } from '../engine/dashboardEngi
 import {
   COLLAPSED_SECTIONS_STORAGE_KEY,
   RADAR_GROUP_BY_STORAGE_KEY,
+  computePendingSubtotal,
   computeSectionSubtotal,
   isSectionCollapsed,
   readCollapsedSections,
@@ -11,7 +12,14 @@ import {
   writeRadarGroupBy,
 } from './DashboardView';
 
-function createMockBenefitItem(remainingAmount: number): BenefitRadarItem {
+function createMockBenefitItem(
+  remainingAmount: number,
+  pendingAmount: number = 0,
+): BenefitRadarItem {
+  const usedAmount = 100 - remainingAmount;
+  const postedAmount = Math.max(0, usedAmount - pendingAmount);
+  const postedProgressPercent = Math.round((postedAmount / 100) * 100);
+  const progressPercent = Math.round((usedAmount / 100) * 100);
   return {
     kind: 'benefit',
     id: `benefit::b1::2026-Q4`,
@@ -42,14 +50,27 @@ function createMockBenefitItem(remainingAmount: number): BenefitRadarItem {
       daysRemaining: 18,
       urgency: 'warning',
     },
-    usedAmount: 100 - remainingAmount,
+    postedAmount,
+    pendingAmount,
+    usedAmount,
     remainingAmount,
+    pendingDays: pendingAmount > 0 ? 5 : 0,
+    isPendingOverdue: false,
     effectiveTotalAmount: 100,
-    effectiveUsedAmount: 100 - remainingAmount,
+    effectivePostedAmount: postedAmount,
+    effectivePendingAmount: pendingAmount,
+    effectiveUsedAmount: usedAmount,
     effectiveRemainingAmount: remainingAmount,
     personalTotalAmount: 100,
-    progressPercent: Math.round(((100 - remainingAmount) / 100) * 100),
-    status: remainingAmount < 100 ? 'partial' : 'pending',
+    postedProgressPercent,
+    pendingProgressPercent: Math.max(0, progressPercent - postedProgressPercent),
+    progressPercent,
+    status:
+      remainingAmount === 0 && pendingAmount > 0
+        ? 'awaiting-credit'
+        : remainingAmount < 100
+          ? 'partial'
+          : 'pending',
     daysRemaining: 18,
     urgency: 'warning',
   };
@@ -85,6 +106,12 @@ describe('DashboardView radar helpers', () => {
     ];
     expect(computeSectionSubtotal(items)).toBe(320);
     expect(computeSectionSubtotal([])).toBe(0);
+    expect(
+      computePendingSubtotal([
+        createMockBenefitItem(0, 40),
+        createMockBenefitItem(50, 25.5),
+      ]),
+    ).toBe(65.5);
   });
 
   it('persists and reads collapsed sections defensively', () => {

@@ -1,12 +1,16 @@
 import {
+  AlertTriangle,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   FastForward,
+  Hourglass,
   RotateCcw,
   SlidersHorizontal,
   Ticket,
+  Undo2,
 } from 'lucide-react';
 import {
   hasCustomPersonalValue,
@@ -34,6 +38,9 @@ export interface RadarItemCardProps {
   expanded: boolean;
   onToggleExpand: () => void;
   onRedeemFull: (item: BenefitRadarItem) => void;
+  onMarkPending: (item: BenefitRadarItem) => void;
+  onConfirmPending: (item: BenefitRadarItem) => void;
+  onRevertPending: (item: BenefitRadarItem) => void;
   onOpenPartial: (item: BenefitRadarItem) => void;
   onSkipBenefit: (item: BenefitRadarItem) => void;
   onRestoreBenefit: (item: BenefitRadarItem) => void;
@@ -58,6 +65,9 @@ export function RadarItemCard({
   expanded,
   onToggleExpand,
   onRedeemFull,
+  onMarkPending,
+  onConfirmPending,
+  onRevertPending,
   onOpenPartial,
   onSkipBenefit,
   onRestoreBenefit,
@@ -268,6 +278,8 @@ export function RadarItemCard({
   // Benefit item
   const isResolved = item.status === 'completed' || item.status === 'skipped';
   const isSkipped = item.status === 'skipped';
+  const isAwaitingOnly = item.status === 'awaiting-credit';
+  const hasPending = !isResolved && item.pendingAmount > 0;
   const summaryNote = item.record?.note || item.benefit.notes;
   const categoryMeta = getBenefitCategoryMeta(item.benefit.category);
   const CategoryIcon = categoryMeta.icon;
@@ -275,13 +287,19 @@ export function RadarItemCard({
     valuationMode === 'personal' &&
     hasCustomPersonalValue(item.benefit.amount, item.benefit.personalValue);
   const isZeroPersonal = valuationMode === 'personal' && item.effectiveTotalAmount === 0;
+  const pendingWaitLabel =
+    item.pendingDays === 0 ? '待到账 · 今天' : `待到账 · 第 ${item.pendingDays} 天`;
 
   return (
     <article
       className={`relative overflow-hidden rounded-xl border bg-white transition-colors dark:bg-slate-900 ${
         isResolved
           ? 'border-slate-200/80 bg-slate-50/70 opacity-85 dark:border-slate-800/80 dark:bg-slate-900/60'
-          : 'border-slate-200 shadow-2xs hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
+          : item.isPendingOverdue
+            ? 'border-amber-300/90 shadow-2xs hover:border-amber-400 dark:border-amber-800/80 dark:hover:border-amber-700'
+            : isAwaitingOnly
+              ? 'border-sky-200/90 shadow-2xs hover:border-sky-300 dark:border-sky-900/80 dark:hover:border-sky-800'
+              : 'border-slate-200 shadow-2xs hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
       }`}
     >
       {/* Left Card Color Accent */}
@@ -330,12 +348,26 @@ export function RadarItemCard({
                 </span>
 
                 {!isResolved ? (
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${getUrgencyBadgeClass(item.urgency)}`}
-                  >
-                    <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
-                    {formatCountdownLabel(item.daysRemaining)}
-                  </span>
+                  hasPending ? (
+                    item.isPendingOverdue ? (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 tabular-nums dark:border-amber-700/80 dark:bg-amber-950/70 dark:text-amber-300">
+                        <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        待核对 · 已等 {item.pendingDays} 天
+                      </span>
+                    ) : (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[11px] font-semibold text-sky-700 tabular-nums dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-300">
+                        <Hourglass className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        {pendingWaitLabel}
+                      </span>
+                    )
+                  ) : (
+                    <span
+                      className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${getUrgencyBadgeClass(item.urgency)}`}
+                    >
+                      <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      {formatCountdownLabel(item.daysRemaining)}
+                    </span>
+                  )
                 ) : isSkipped ? (
                   <span className="inline-flex shrink-0 items-center rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                     本周期已跳过
@@ -357,12 +389,18 @@ export function RadarItemCard({
                   className={`text-sm font-bold tabular-nums sm:text-base ${
                     isZeroPersonal
                       ? 'text-slate-400 dark:text-slate-500'
-                      : 'text-slate-900 dark:text-white'
+                      : isAwaitingOnly
+                        ? item.isPendingOverdue
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-sky-700 dark:text-sky-300'
+                        : 'text-slate-900 dark:text-white'
                   }`}
                 >
                   {isResolved
-                    ? formatMoney(item.effectiveUsedAmount, item.benefit.currency)
-                    : formatMoney(item.effectiveRemainingAmount, item.benefit.currency)}
+                    ? formatMoney(item.effectivePostedAmount, item.benefit.currency)
+                    : isAwaitingOnly
+                      ? formatMoney(item.effectivePendingAmount, item.benefit.currency)
+                      : formatMoney(item.effectiveRemainingAmount, item.benefit.currency)}
                 </span>
                 {expanded ? (
                   <ChevronUp
@@ -392,12 +430,34 @@ export function RadarItemCard({
 
               <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <p className="min-w-0 flex-1 line-clamp-1">
-                  周期 {formatShortDate(item.cycle.startDate)}–{formatShortDate(item.cycle.endDate)}
-                  {summaryNote ? ` · ${summaryNote}` : ''}
+                  {isAwaitingOnly && item.oldestPendingDate ? (
+                    <>
+                      消费于 {formatShortDate(item.oldestPendingDate)}
+                      {item.postedAmount > 0
+                        ? ` · 已到账 ${formatMoney(item.postedAmount, item.benefit.currency)}`
+                        : ''}
+                      {summaryNote ? ` · ${summaryNote}` : ''}
+                    </>
+                  ) : hasPending ? (
+                    <>
+                      周期 {formatShortDate(item.cycle.startDate)}–{formatShortDate(item.cycle.endDate)} ·{' '}
+                      {formatCountdownLabel(item.daysRemaining)}
+                      {summaryNote ? ` · ${summaryNote}` : ''}
+                    </>
+                  ) : (
+                    <>
+                      周期 {formatShortDate(item.cycle.startDate)}–{formatShortDate(item.cycle.endDate)}
+                      {summaryNote ? ` · ${summaryNote}` : ''}
+                    </>
+                  )}
                 </p>
                 {isCustomPersonal ? (
                   <span className="shrink-0 text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
                     面值 {formatMoney(item.benefit.amount, item.benefit.currency)}
+                  </span>
+                ) : hasPending && !isAwaitingOnly ? (
+                  <span className="shrink-0 text-[11px] text-sky-600 tabular-nums dark:text-sky-400">
+                    待到账 {formatMoney(item.pendingAmount, item.benefit.currency)}
                   </span>
                 ) : (
                   (isResolved || item.usedAmount > 0) && (
@@ -409,17 +469,29 @@ export function RadarItemCard({
               </div>
             </div>
 
-            {/* Micro Progress Bar for partially redeemed active items */}
+            {/* Dual-segment Micro Progress Bar (Solid Posted + Translucent Sky/Amber Pending) */}
             {!isResolved && item.usedAmount > 0 && (
-              <div className="h-1 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                <div
-                  className={`h-full rounded-full transition-all duration-200 ${
-                    item.urgency === 'urgent'
-                      ? 'bg-rose-500'
-                      : 'bg-slate-700 dark:bg-slate-300'
-                  }`}
-                  style={{ width: `${item.progressPercent}%` }}
-                />
+              <div className="flex h-1 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                {item.postedProgressPercent > 0 && (
+                  <div
+                    className={`h-full transition-all duration-200 ${
+                      item.urgency === 'urgent' && item.remainingAmount > 0
+                        ? 'bg-rose-500'
+                        : 'bg-slate-700 dark:bg-slate-300'
+                    }`}
+                    style={{ width: `${item.postedProgressPercent}%` }}
+                  />
+                )}
+                {item.pendingProgressPercent > 0 && (
+                  <div
+                    className={`h-full transition-all duration-200 ${
+                      item.isPendingOverdue
+                        ? 'bg-amber-400/85 dark:bg-amber-400/75'
+                        : 'bg-sky-400/75 dark:bg-sky-400/65'
+                    }`}
+                    style={{ width: `${item.pendingProgressPercent}%` }}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -468,72 +540,154 @@ export function RadarItemCard({
               </p>
             )}
 
-            {(item.usedAmount > 0 || item.status === 'partial') && (
-              <div className="space-y-1 pt-0.5">
-                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
-                  <span>
-                    已核销 {formatMoney(item.usedAmount, item.benefit.currency)} /{' '}
-                    {formatMoney(item.benefit.amount, item.benefit.currency)} ({item.progressPercent}%)
+            {hasPending && (
+              <div
+                className={`space-y-2 rounded-lg border px-2.5 py-2 text-xs ${
+                  item.isPendingOverdue
+                    ? 'border-amber-200 bg-amber-50/90 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200'
+                    : 'border-sky-200/80 bg-sky-50/70 text-sky-900 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                  <span className="inline-flex items-center gap-1.5 font-medium tabular-nums">
+                    {item.isPendingOverdue ? (
+                      <AlertTriangle
+                        className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <Hourglass
+                        className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+                        aria-hidden="true"
+                      />
+                    )}
+                    待到账 {formatMoney(item.pendingAmount, item.benefit.currency)}
+                    {item.oldestPendingDate ? ` · 消费日期 ${item.oldestPendingDate}` : ''}
                   </span>
-                  {!isResolved && (
+                  <span className="text-[11px] font-semibold tabular-nums opacity-85">
+                    {item.pendingDays === 0 ? '今日消费' : `已等待 ${item.pendingDays} 天`}
+                  </span>
+                </div>
+
+                {item.isPendingOverdue && (
+                  <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
+                    已超过 14 天未确认到账，建议核对银行账单或联系客服
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onRevertPending(item)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    撤销待到账
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onConfirmPending(item)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    确认已到账
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {(item.usedAmount > 0 || item.status === 'partial' || isAwaitingOnly) && (
+              <div className="space-y-1 pt-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                  <span>
+                    已到账 {formatMoney(item.postedAmount, item.benefit.currency)}
+                    {item.pendingAmount > 0
+                      ? ` · 待到账 ${formatMoney(item.pendingAmount, item.benefit.currency)}`
+                      : ''}{' '}
+                    / {formatMoney(item.benefit.amount, item.benefit.currency)} (
+                    {item.progressPercent}%)
+                  </span>
+                  {!isResolved && item.remainingAmount > 0 && (
                     <span>剩余 {formatMoney(item.remainingAmount, item.benefit.currency)}</span>
                   )}
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
-                  <div
-                    className={`h-full rounded-full transition-all duration-200 ${
-                      item.status === 'completed'
-                        ? 'bg-emerald-500'
-                        : item.urgency === 'urgent'
-                          ? 'bg-rose-500'
-                          : 'bg-slate-700 dark:bg-slate-300'
-                    }`}
-                    style={{ width: `${item.progressPercent}%` }}
-                  />
+                <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+                  {item.postedProgressPercent > 0 && (
+                    <div
+                      className={`h-full transition-all duration-200 ${
+                        item.status === 'completed'
+                          ? 'bg-emerald-500'
+                          : item.urgency === 'urgent' && item.remainingAmount > 0
+                            ? 'bg-rose-500'
+                            : 'bg-slate-700 dark:bg-slate-300'
+                      }`}
+                      style={{ width: `${item.postedProgressPercent}%` }}
+                    />
+                  )}
+                  {item.pendingProgressPercent > 0 && (
+                    <div
+                      className={`h-full transition-all duration-200 ${
+                        item.isPendingOverdue
+                          ? 'bg-amber-400/85 dark:bg-amber-400/75'
+                          : 'bg-sky-400/75 dark:bg-sky-400/65'
+                      }`}
+                      style={{ width: `${item.pendingProgressPercent}%` }}
+                    />
+                  )}
                 </div>
               </div>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
-            {!isResolved ? (
-              <>
+          {(!isAwaitingOnly || isResolved) && (
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+              {!isResolved ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onSkipBenefit(item)}
+                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                  >
+                    <FastForward className="h-3.5 w-3.5" aria-hidden="true" />
+                    本周期跳过
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPartial(item)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    部分核销
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onMarkPending(item)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-medium text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-800/80 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-900/60"
+                  >
+                    <Hourglass className="h-3.5 w-3.5" aria-hidden="true" />
+                    已刷待到账
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRedeemFull(item)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    全额已到账
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => onSkipBenefit(item)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                  onClick={() => onRestoreBenefit(item)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
-                  <FastForward className="h-3.5 w-3.5" aria-hidden="true" />
-                  本周期跳过
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  撤销恢复
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenPartial(item)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                  部分核销
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRedeemFull(item)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
-                >
-                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                  全额核销
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onRestoreBenefit(item)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-              >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                撤销恢复
-              </button>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </article>

@@ -69,6 +69,17 @@ export function KpiBar({
               · {kpi.urgentItemCount}紧急
             </span>
           )}
+          {kpi.annualPendingTotal > 0 && (
+            <span
+              className={`hidden shrink-0 text-[11px] font-medium tabular-nums sm:inline ${
+                kpi.overduePendingCount > 0
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-sky-600 dark:text-sky-400'
+              }`}
+            >
+              · 待到账 {formatMoney(kpi.annualPendingTotal)}
+            </span>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -202,6 +213,17 @@ export function KpiBar({
           <p className="mt-0.5 truncate text-base font-semibold tracking-tight text-slate-800 tabular-nums dark:text-slate-100 sm:text-xl">
             {formatMoney(kpi.annualRedeemedTotal)}
           </p>
+          {kpi.annualPendingTotal > 0 && (
+            <p
+              className={`mt-0.5 truncate text-[10px] font-medium tabular-nums sm:text-[11px] ${
+                kpi.overduePendingCount > 0
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-sky-600 dark:text-sky-400'
+              }`}
+            >
+              含 {formatMoney(kpi.annualPendingTotal)} 待到账
+            </p>
+          )}
         </div>
 
         {/* Column 3: Total Annual Fee */}

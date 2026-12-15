@@ -1,18 +1,22 @@
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   CalendarDays,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
   FastForward,
+  Hourglass,
   Pencil,
   Plus,
   RotateCcw,
   SlidersHorizontal,
   Trash2,
   TrendingUp,
+  Undo2,
 } from 'lucide-react';
 import type { CardPortfolioItem } from '../engine/cardRoiEngine';
 import {
@@ -41,6 +45,9 @@ interface CardItemPanelProps {
   onEditBenefit: (card: Card, benefit: Benefit) => void;
   onDeleteBenefit: (card: Card, benefit: Benefit) => void;
   onRedeemFull: (item: BenefitRadarItem) => void;
+  onMarkPending?: (item: BenefitRadarItem) => void;
+  onConfirmPending?: (item: BenefitRadarItem) => void;
+  onRevertPending?: (item: BenefitRadarItem) => void;
   onOpenPartial: (item: BenefitRadarItem) => void;
   onSkipBenefit: (item: BenefitRadarItem) => void;
   onRestoreBenefit: (item: BenefitRadarItem) => void;
@@ -69,6 +76,9 @@ export function CardItemPanel({
   onEditBenefit,
   onDeleteBenefit,
   onRedeemFull,
+  onMarkPending,
+  onConfirmPending,
+  onRevertPending,
   onOpenPartial,
   onSkipBenefit,
   onRestoreBenefit,
@@ -211,6 +221,11 @@ export function CardItemPanel({
                 / {formatMoney(roi.annualFee)} ({roi.recoveryRate}%)
               </span>
             )}
+            {roi.pendingCreditTotal > 0 && (
+              <span className="ml-1.5 text-[11px] font-medium text-sky-600 dark:text-sky-400">
+                含 {formatMoney(roi.pendingCreditTotal)} 待到账
+              </span>
+            )}
           </span>
         </div>
 
@@ -282,6 +297,8 @@ export function CardItemPanel({
               {benefitItems.map((benItem) => {
                 const isResolved = benItem.status === 'completed' || benItem.status === 'skipped';
                 const isSkipped = benItem.status === 'skipped';
+                const isAwaitingOnly = benItem.status === 'awaiting-credit';
+                const hasPending = !isResolved && benItem.pendingAmount > 0;
                 const categoryMeta = getBenefitCategoryMeta(benItem.benefit.category);
                 const CategoryIcon = categoryMeta.icon;
                 const hasCustomPv = hasCustomPersonalValue(
@@ -313,12 +330,28 @@ export function CardItemPanel({
                             {categoryMeta.label}
                           </span>
                           {!isResolved ? (
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${getUrgencyBadgeClass(benItem.urgency)}`}
-                            >
-                              <Clock className="h-3 w-3" aria-hidden="true" />
-                              {formatCountdownLabel(benItem.daysRemaining)}
-                            </span>
+                            hasPending ? (
+                              benItem.isPendingOverdue ? (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 tabular-nums dark:border-amber-700/80 dark:bg-amber-950/70 dark:text-amber-300">
+                                  <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                                  待核对 · 已等 {benItem.pendingDays} 天
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-700 tabular-nums dark:border-sky-800/70 dark:bg-sky-950/60 dark:text-sky-300">
+                                  <Hourglass className="h-3 w-3" aria-hidden="true" />
+                                  {benItem.pendingDays === 0
+                                    ? '待到账 · 今天'
+                                    : `待到账 · 第 ${benItem.pendingDays} 天`}
+                                </span>
+                              )
+                            ) : (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${getUrgencyBadgeClass(benItem.urgency)}`}
+                              >
+                                <Clock className="h-3 w-3" aria-hidden="true" />
+                                {formatCountdownLabel(benItem.daysRemaining)}
+                              </span>
+                            )
                           ) : isSkipped ? (
                             <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                               本周期已跳过
@@ -397,25 +430,40 @@ export function CardItemPanel({
                       </div>
                     </div>
 
-                    {/* Partial Progress Bar */}
-                    {(benItem.usedAmount > 0 || benItem.status === 'partial') && (
+                    {/* Partial / Pending Progress Bar */}
+                    {(benItem.usedAmount > 0 || benItem.status === 'partial' || isAwaitingOnly) && (
                       <div className="mt-2 space-y-1">
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
                           <span>
-                            已核销 {formatMoney(benItem.usedAmount, benItem.benefit.currency)} /{' '}
-                            {formatMoney(benItem.benefit.amount, benItem.benefit.currency)}
+                            已到账 {formatMoney(benItem.postedAmount, benItem.benefit.currency)}
+                            {benItem.pendingAmount > 0
+                              ? ` · 待到账 ${formatMoney(benItem.pendingAmount, benItem.benefit.currency)}`
+                              : ''}{' '}
+                            / {formatMoney(benItem.benefit.amount, benItem.benefit.currency)}
                           </span>
                           <span>{benItem.progressPercent}%</span>
                         </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                          <div
-                            className={`h-full rounded-full ${
-                              benItem.status === 'completed'
-                                ? 'bg-emerald-500'
-                                : 'bg-slate-700 dark:bg-slate-300'
-                            }`}
-                            style={{ width: `${benItem.progressPercent}%` }}
-                          />
+                        <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                          {benItem.postedProgressPercent > 0 && (
+                            <div
+                              className={`h-full ${
+                                benItem.status === 'completed'
+                                  ? 'bg-emerald-500'
+                                  : 'bg-slate-700 dark:bg-slate-300'
+                              }`}
+                              style={{ width: `${benItem.postedProgressPercent}%` }}
+                            />
+                          )}
+                          {benItem.pendingProgressPercent > 0 && (
+                            <div
+                              className={`h-full ${
+                                benItem.isPendingOverdue
+                                  ? 'bg-amber-400/85 dark:bg-amber-400/75'
+                                  : 'bg-sky-400/75 dark:bg-sky-400/65'
+                              }`}
+                              style={{ width: `${benItem.pendingProgressPercent}%` }}
+                            />
+                          )}
                         </div>
                       </div>
                     )}
@@ -423,7 +471,27 @@ export function CardItemPanel({
                     {/* Benefit Quick Redemption Controls */}
                     {!card.archived && (
                       <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800/80">
-                        {!isResolved ? (
+                        {hasPending && onRevertPending && (
+                          <button
+                            type="button"
+                            onClick={() => onRevertPending(benItem)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            <Undo2 className="h-3 w-3" aria-hidden="true" />
+                            撤销待到账
+                          </button>
+                        )}
+                        {hasPending && onConfirmPending && (
+                          <button
+                            type="button"
+                            onClick={() => onConfirmPending(benItem)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
+                          >
+                            <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                            确认已到账
+                          </button>
+                        )}
+                        {!isResolved && !isAwaitingOnly ? (
                           <>
                             <button
                               type="button"
@@ -441,16 +509,26 @@ export function CardItemPanel({
                               <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
                               部分核销
                             </button>
+                            {onMarkPending && (
+                              <button
+                                type="button"
+                                onClick={() => onMarkPending(benItem)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-800/80 dark:bg-sky-950/60 dark:text-sky-300"
+                              >
+                                <Hourglass className="h-3 w-3" aria-hidden="true" />
+                                已刷待到账
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onRedeemFull(benItem)}
                               className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
                             >
                               <Check className="h-3 w-3" aria-hidden="true" />
-                              全额核销
+                              全额已到账
                             </button>
                           </>
-                        ) : (
+                        ) : isResolved ? (
                           <button
                             type="button"
                             onClick={() => onRestoreBenefit(benItem)}
@@ -459,7 +537,7 @@ export function CardItemPanel({
                             <RotateCcw className="h-3 w-3" aria-hidden="true" />
                             撤销恢复
                           </button>
-                        )}
+                        ) : null}
                       </div>
                     )}
                   </div>

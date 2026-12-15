@@ -22,11 +22,14 @@ interface RadarFilterBarProps {
   hideZeroValued?: boolean;
   onToggleHideZeroValued?: () => void;
   zeroValuedCount?: number;
+  pendingCreditCount?: number;
+  overduePendingCount?: number;
 }
 
 const STATUS_OPTIONS: readonly { value: RadarStatusFilter; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'available', label: '待用' },
+  { value: 'pending-credit', label: '待到账' },
   { value: 'completed', label: '已用完' },
 ] as const;
 
@@ -49,6 +52,8 @@ export function RadarFilterBar({
   hideZeroValued = false,
   onToggleHideZeroValued,
   zeroValuedCount = 0,
+  pendingCreditCount = 0,
+  overduePendingCount = 0,
 }: RadarFilterBarProps) {
   return (
     <div className="space-y-2">
@@ -121,18 +126,39 @@ export function RadarFilterBar({
         >
           {STATUS_OPTIONS.map((option) => {
             const isActive = statusFilter === option.value;
+            const isPendingTab = option.value === 'pending-credit';
+            const showCountBadge = isPendingTab && pendingCreditCount > 0;
+            const hasOverdueAlert = isPendingTab && overduePendingCount > 0;
+
             return (
               <button
                 key={option.value}
                 type="button"
                 onClick={() => onStatusChange(option.value)}
-                className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors sm:px-3 ${
+                className={`inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium transition-colors sm:px-3 sm:text-xs ${
                   isActive
                     ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
-                {option.label}
+                <span>{option.label}</span>
+                {showCountBadge && (
+                  <span
+                    className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0 text-[10px] font-semibold leading-4 tabular-nums ${
+                      hasOverdueAlert
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300'
+                        : 'bg-sky-100 text-sky-700 dark:bg-sky-950/80 dark:text-sky-300'
+                    }`}
+                  >
+                    {hasOverdueAlert && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                      />
+                    )}
+                    {pendingCreditCount}
+                  </span>
+                )}
               </button>
             );
           })}

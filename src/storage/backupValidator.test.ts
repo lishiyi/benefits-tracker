@@ -247,4 +247,70 @@ describe('backupValidator', () => {
     negVoucherPv.vouchers[0]!.personalValue = -1;
     expect(validateAppDataBackup(JSON.stringify(negVoucherPv)).ok).toBe(false);
   });
+
+  it('validates and preserves optional pending credit fields (status, spentDate, entries) while rejecting invalid values', () => {
+    const withPending = createValidSampleAppData();
+    const recKey = makeBenefitRecordKey('ben-1', '2026-12');
+    withPending.benefitRecords[recKey] = {
+      benefitId: 'ben-1',
+      cycleKey: '2026-12',
+      usedAmount: 15,
+      status: 'pending',
+      spentDate: '2026-12-01',
+      entries: [
+        {
+          amount: 5,
+          status: 'posted',
+          spentDate: '2026-12-01',
+          updatedAt: '2026-12-03T10:00:00.000Z',
+        },
+        {
+          amount: 10,
+          status: 'pending',
+          spentDate: '2026-12-02',
+          updatedAt: '2026-12-02T10:00:00.000Z',
+          note: 'Pending restaurant charge',
+        },
+      ],
+      skipped: false,
+      updatedAt: '2026-12-03T10:00:00.000Z',
+      note: 'Pending restaurant charge',
+    };
+
+    const exported = serializeAppDataForBackup(withPending);
+    const validated = validateAppDataBackup(exported);
+    expect(validated.ok).toBe(true);
+    if (validated.ok) {
+      expect(validated.data.benefitRecords[recKey]).toEqual(withPending.benefitRecords[recKey]);
+    }
+
+    // Invalid record status
+    const badStatus = createValidSampleAppData();
+    (badStatus.benefitRecords[recKey] as unknown as Record<string, unknown>).status = 'cleared';
+    expect(validateAppDataBackup(JSON.stringify(badStatus)).ok).toBe(false);
+
+    // Invalid record spentDate
+    const badSpentDate = createValidSampleAppData();
+    badSpentDate.benefitRecords[recKey]!.spentDate = '2026-02-30';
+    expect(validateAppDataBackup(JSON.stringify(badSpentDate)).ok).toBe(false);
+
+    // Invalid entry amount
+    const badEntryAmount = createValidSampleAppData();
+    badEntryAmount.benefitRecords[recKey]!.entries = [{ amount: -10, status: 'pending' }];
+    expect(validateAppDataBackup(JSON.stringify(badEntryAmount)).ok).toBe(false);
+
+    // Invalid entry status
+    const badEntryStatus = createValidSampleAppData();
+    badEntryStatus.benefitRecords[recKey]!.entries = [
+      { amount: 10, status: 'unknown' as unknown as 'pending' },
+    ];
+    expect(validateAppDataBackup(JSON.stringify(badEntryStatus)).ok).toBe(false);
+
+    // Invalid entry spentDate
+    const badEntryDate = createValidSampleAppData();
+    badEntryDate.benefitRecords[recKey]!.entries = [
+      { amount: 10, status: 'pending', spentDate: 'not-a-date' },
+    ];
+    expect(validateAppDataBackup(JSON.stringify(badEntryDate)).ok).toBe(false);
+  });
 });
