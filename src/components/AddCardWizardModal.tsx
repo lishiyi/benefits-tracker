@@ -216,7 +216,7 @@ export function AddCardWizardModal({
         amount: b.amount,
         currency: b.currency,
         frequency: b.frequency,
-        notes: b.notes,
+        presetNotes: b.notes,
         presetBenefitId: b.id,
       }));
 

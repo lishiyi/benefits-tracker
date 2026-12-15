@@ -96,9 +96,12 @@ export function CardItemPanel({
 }: CardItemPanelProps) {
   const { card, anniversary, roi, benefitItems, pendingBenefitCount, totalBenefitCount } = item;
 
-  const anniversaryLabel = anniversary.isToday
-    ? '今天为持卡纪念日'
-    : `距纪念日 ${anniversary.daysUntil} 天`;
+  const hasAnniversary = Boolean(card.anniversaryDate && anniversary.nextAnniversaryDate);
+  const anniversaryLabel = !hasAnniversary
+    ? '未设置纪念日'
+    : anniversary.isToday
+      ? '今天为持卡纪念日'
+      : `距纪念日 ${anniversary.daysUntil} 天`;
 
   return (
     <article
@@ -154,7 +157,9 @@ export function CardItemPanel({
               <span className="text-white/40">·</span>
               <span className="inline-flex items-center gap-1 tabular-nums">
                 <CalendarDays className="h-3.5 w-3.5 text-white/75" aria-hidden="true" />
-                {anniversaryLabel}（{card.anniversaryDate}）
+                {hasAnniversary
+                  ? `${anniversaryLabel}（${card.anniversaryDate}）`
+                  : anniversaryLabel}
               </span>
               {!card.archived && renewalEvaluation?.phase === 'grace-window' && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/90 px-2 py-0.5 text-[10px] font-semibold text-white tabular-nums">
@@ -462,8 +467,8 @@ export function CardItemPanel({
                           {formatShortDate(benItem.cycle.endDate)}
                           {benItem.record?.note
                             ? ` · ${benItem.record.note}`
-                            : benItem.benefit.notes
-                              ? ` · ${benItem.benefit.notes}`
+                            : benItem.benefit.notes || benItem.benefit.presetNotes
+                              ? ` · ${benItem.benefit.notes || benItem.benefit.presetNotes}`
                               : ''}
                         </p>
                       </div>

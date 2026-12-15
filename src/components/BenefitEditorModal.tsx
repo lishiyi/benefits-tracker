@@ -370,6 +370,11 @@ export function BenefitEditorModal({
               placeholder="例如：需提前 Enroll，或限定合作商户"
               className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
             />
+            {benefit?.presetNotes && (
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                模板默认说明：{benefit.presetNotes}
+              </p>
+            )}
           </div>
 
           {error && <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}

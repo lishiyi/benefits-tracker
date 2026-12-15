@@ -320,6 +320,20 @@ export function resolveBenefitRecordBreakdown(
   };
 }
 
+function calculateBenefitCycleSafe(
+  benefit: Pick<Benefit, 'frequency'>,
+  anniversaryDate: string | undefined,
+  todayIso: string,
+): BenefitCycleInfo {
+  try {
+    return calculateBenefitCycle(benefit, anniversaryDate, todayIso);
+  } catch {
+    // Fallback to annual-calendar when an annual-cardmember benefit belongs to a card
+    // whose corrupted anniversaryDate was cleared during storage recovery.
+    return calculateBenefitCycle({ frequency: 'annual-calendar' }, undefined, todayIso);
+  }
+}
+
 /**
  * Shared pure builder producing a `BenefitRadarItem` for a single benefit in its active cycle.
  */
@@ -330,7 +344,7 @@ export function buildBenefitRadarItem(
   todayIso: string,
   valuationMode: ValuationMode = 'face',
 ): BenefitRadarItem {
-  const cycle = calculateBenefitCycle(benefit, card.anniversaryDate, todayIso);
+  const cycle = calculateBenefitCycleSafe(benefit, card.anniversaryDate, todayIso);
   const breakdown = resolveBenefitRecordBreakdown(record, todayIso);
   const { postedAmount, pendingAmount, usedAmount, oldestPendingDate, pendingDays } = breakdown;
   const remainingAmount = Math.max(0, roundCurrency(benefit.amount - postedAmount - pendingAmount));
@@ -457,7 +471,7 @@ export function buildDashboardSnapshot(
     }
     activeBenefitMap.set(benefit.id, benefit);
 
-    const cycle = calculateBenefitCycle(benefit, card.anniversaryDate, todayIso);
+    const cycle = calculateBenefitCycleSafe(benefit, card.anniversaryDate, todayIso);
     const recordKey = makeBenefitRecordKey(benefit.id, cycle.cycleKey);
     const record = data.benefitRecords[recordKey];
     const item = buildBenefitRadarItem(benefit, card, record, todayIso, valuationMode);

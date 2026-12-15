@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarPlus, RefreshCw, Sparkles, X } from 'lucide-react';
+import { CalendarPlus, RefreshCw, ShieldAlert, Sparkles, X } from 'lucide-react';
 import { AppShell, type NavTab } from './components/AppShell';
 import { CardsView } from './components/CardsView';
 import { DashboardView } from './components/DashboardView';
@@ -24,6 +24,7 @@ import {
   type GoogleDriveRuntimeSnapshot,
 } from './sync/googleDriveSync';
 import { computeAppDataContentHash } from './sync/syncCommon';
+import { CURRENT_SCHEMA_VERSION } from './types/models';
 
 const THEME_STORAGE_KEY = 'cardperk:theme';
 const GOOGLE_DRIVE_AUTO_SYNC_DEBOUNCE_MS = 2500;
@@ -37,7 +38,14 @@ function loadInitialDarkMode(): boolean {
 }
 
 function CardPerkWorkspace() {
-  const { data, lastPresetSyncResult, dismissPresetSyncBanner } = useAppStore();
+  const {
+    data,
+    loadStatus,
+    isReadOnly,
+    detectedSchemaVersion,
+    lastPresetSyncResult,
+    dismissPresetSyncBanner,
+  } = useAppStore();
   const [activeTab, setActiveTab] = useState<NavTab>('radar');
   const [isDark, setIsDark] = useState<boolean>(loadInitialDarkMode);
   const [icsModalOpen, setIcsModalOpen] = useState(false);
@@ -70,6 +78,9 @@ function CardPerkWorkspace() {
   useEffect(() => {
     if (isInitialDataMountRef.current) {
       isInitialDataMountRef.current = false;
+      return;
+    }
+    if (isReadOnly) {
       return;
     }
 
@@ -179,7 +190,13 @@ function CardPerkWorkspace() {
     return () => {
       window.clearTimeout(timerId);
     };
-  }, [data, gdriveRuntime.connected, gdriveRuntime.configVersion, gdriveRuntime.autoSyncState.status]);
+  }, [
+    data,
+    isReadOnly,
+    gdriveRuntime.connected,
+    gdriveRuntime.configVersion,
+    gdriveRuntime.autoSyncState.status,
+  ]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -225,6 +242,51 @@ function CardPerkWorkspace() {
           </button>
         }
       >
+      {loadStatus === 'future-version' && (
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/95 px-4 py-3 text-xs text-amber-950 shadow-2xs dark:border-amber-700/80 dark:bg-amber-950/60 dark:text-amber-100"
+        >
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert
+              className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+              aria-hidden="true"
+            />
+            <div className="space-y-0.5 leading-relaxed">
+              <p className="font-semibold">
+                已进入只读保护模式（本地数据版本高于当前应用）
+              </p>
+              <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90">
+                检测到本地数据为更新的 schema v{detectedSchemaVersion ?? '?'}（当前应用仅支持至 v
+                {CURRENT_SCHEMA_VERSION}）。为避免旧版缓存覆盖新数据，已禁止所有写入与云同步，请刷新页面或更新应用后再编辑。
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={applyingUpdate}
+            onClick={() => {
+              if (updateState.status === 'ready') {
+                handleApplyUpdate();
+              } else {
+                window.location.reload();
+              }
+            }}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-800 disabled:opacity-60 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${applyingUpdate ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            {updateState.status === 'ready'
+              ? applyingUpdate
+                ? '正在更新...'
+                : '立即更新应用'
+              : '刷新页面'}
+          </button>
+        </div>
+      )}
+
       {updateState.status === 'ready' && (
         <div
           role="status"

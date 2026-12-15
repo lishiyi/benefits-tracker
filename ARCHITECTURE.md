@@ -55,9 +55,9 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 - **`src/engine/cardRoiEngine.ts`**: Pure per-card ROI and anniversary engine (`calculateCardAnnualRoi`, `calculateDaysUntilNextAnniversary`, `buildCardsPortfolio`) calculating single-card annual fee recovery progress (strictly counting confirmed posted amounts while surfacing `pendingCreditTotal`), net breakeven surplus/deficit, annualized potential value, next anniversary countdown, and active vs. archived card grouping.
 - **`src/engine/renewalEngine.ts`**: Pure annual-fee renewal review engine (`resolveRenewalWindow`, `evaluateCardRenewal`, `evaluateCardRenewals`) detecting pre-anniversary (`upcoming`, 1–30 days before) and post-anniversary full-refund (`grace-window`, 0–30 days after) windows across cross-year and leap-day (`02-29`) boundaries, computing trailing 12-month posted ROI and retention offer net impact under `'face'` or `'personal'` valuation mode, and tracking resolved vs. pending renewal decisions.
 - **`src/engine/voucherEngine.ts`**: Pure voucher wallet engine (`resolveEffectiveVoucherStatus`, `expireOverdueVouchers`, `buildVoucherWalletSnapshot`) supporting voucher-type filtering, ascending countdown sorting, and automatic transition of overdue active vouchers to `expired` in the history section.
-- **`src/engine/presetSyncEngine.ts`**: Pure template benefit synchronization engine (`resolveCardPreset`, `syncAppDataWithPresets`) that propagates built-in `CardPreset` additions, in-place benefit updates, and retirements onto matching user cards while preserving `Benefit.id` redemption history, custom benefits, and `dismissedPresetBenefitIds`.
+- **`src/engine/presetSyncEngine.ts`**: Pure template benefit synchronization engine (`resolveCardPreset`, `buildPresetSyncSnapshot`, `syncAppDataWithPresets`) that propagates built-in `CardPreset` additions, diff-aware in-place benefit updates, and retirements onto matching user cards while preserving `Benefit.id` redemption history, user `notes` (template notes sync into `presetNotes`), `userEditedFields` / diverged snapshot fields, legacy diverged `frequency`, custom benefits (`isCustom` / edited unlinked benefits never hijacked by title), and `dismissedPresetBenefitIds`.
 - **`src/engine/*.test.ts`**: Vitest unit test suites for `cycleEngine`, `dashboardEngine`, `cardRoiEngine`, `renewalEngine`, `voucherEngine`, and `presetSyncEngine`.
-- **`src/storage/localStore.ts`**: Defensive `localStorage` persistence wrapper with empty-state initialization, runtime structural validation/sanitization, and sequential version migration hooks.
+- **`src/storage/localStore.ts`**: Defensive `localStorage` persistence wrapper with empty-state initialization, `future-version` strict read-only protection (refusing overwrites), pre-overwrite deduplicated `cardperk:app-data:corrupt-<timestamp>` backups on `recovered` payloads, tolerant sanitization with safe defaults and strict calendar-date validation (`parseAnniversaryDate` / `parseDateInput`), and sequential version migration hooks.
 - **`src/storage/backupValidator.ts`**: Strict Schema validator (`validateAppDataBackup`), canonical credential-free backup serializer (`serializeAppDataForBackup`), dated filename generator (`buildBackupFilename`), and entity count summarizer (`summarizeAppData`) used before JSON import and Gist pull.
 - **`src/storage/*.test.ts`**: Unit tests verifying read/write roundtrips, corruption recovery, schema migrations, strict JSON validation error reporting, and credential isolation.
 - **`src/sync/syncCommon.ts`**: Provider-agnostic sync helpers shared by Google Drive and GitHub Gist: `SYNC_DATA_FILENAME` (`cardperk-data.json`), deterministic 64-bit content hashing (`computeAppDataContentHash`), side-by-side summary comparison (`buildSyncSummaryComparison`), remote backup validation wrapper (`validateRemoteSyncPayload`), and deterministic conflict evaluator (`evaluateSyncConflict`).
@@ -116,7 +116,12 @@ All persisted data is stored under `localStorage["cardperk:app-data"]` as a seri
 | `personalValue` | `number?` | Optional user-defined personal valuation per cycle (`>= 0`); `undefined` defaults to `amount`, `0` values at `$0`. |
 | `currency` | `string` | ISO 4217 currency code (e.g., `USD`). |
 | `frequency` | `BenefitFrequency` | `'monthly' \| 'quarterly' \| 'semi-annual' \| 'annual-calendar' \| 'annual-cardmember'` |
-| `notes` | `string?` | Optional enrollment or usage notes. |
+| `notes` | `string?` | Optional user-written enrollment or usage notes (never overwritten by template sync). |
+| `presetBenefitId` | `string?` | Optional built-in preset benefit identifier linking this benefit to its template definition. |
+| `presetNotes` | `string?` | Optional template-provided usage notes synchronized separately from user `notes` (displayed as fallback when user `notes` is empty). |
+| `isCustom` | `boolean?` | Marks a user-created custom benefit so title-based preset fallback never hijacks or retires it. |
+| `userEditedFields` | `BenefitEditableField[]?` | Optional list of user-edited fields (`title` / `category` / `amount` / `currency` / `frequency` / `notes`) protected from template sync overwrites. |
+| `presetSyncedSnapshot` | `BenefitPresetSyncSnapshot?` | Optional snapshot of the last synced template definition used for diff-aware syncing. |
 
 ### `BenefitRecord`
 
@@ -154,10 +159,10 @@ Indexed in `AppData.benefitRecords` using `makeBenefitRecordKey(benefitId, cycle
 
 `localStore.ts` maintains an ordered `MIGRATIONS` registry mapping version `N -> N + 1`. When `loadAppData()` reads persisted data:
 
-1. Invalid JSON or non-object payloads safely fall back to `createEmptyAppData()` without throwing.
+1. Invalid JSON or non-object payloads safely fall back to `createEmptyAppData()` with `status: 'recovered'` and back up the original raw string once under `cardperk:app-data:corrupt-<timestamp>` before the first overwrite of `STORAGE_KEY`.
 2. Payloads with `schemaVersion < CURRENT_SCHEMA_VERSION` pass sequentially through `MIGRATIONS[v]` until reaching `CURRENT_SCHEMA_VERSION`.
-3. Payloads with `schemaVersion > CURRENT_SCHEMA_VERSION` (future incompatible schema) safely fall back to an empty state instead of crashing.
-4. Structural sanitization ensures required arrays/maps and entity fields conform to expected types before entering React state.
+3. Payloads with `schemaVersion > CURRENT_SCHEMA_VERSION` (future incompatible schema, e.g., an older cached SW reading newer data) enter strict read-only protection (`status: 'future-version'`), blocking all state mutations, `saveAppData` overwrites, and cloud auto-sync while prompting the user to refresh/update.
+4. Tolerant sanitization defaults missing optional fields (`nickname`, `archived`, etc.) without dropping legacy cards, validates calendar dates via `parseAnniversaryDate` / `parseDateInput` (clearing malformed optional `anniversaryDate` / `spentDate` and quarantining records with invalid critical dates such as voucher `expirationDate`), and marks `status: 'recovered'` whenever any record is dropped.
 
 ## 4. Cycle Calculation Engine
 

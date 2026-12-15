@@ -34,7 +34,9 @@ import {
   makeBenefitRecordKey,
   type AppData,
   type Benefit,
+  type BenefitEditableField,
   type BenefitFrequency,
+  type BenefitPresetSyncSnapshot,
   type BenefitRecord,
   type BenefitRedemptionEntry,
   type BenefitRedemptionStatus,
@@ -108,6 +110,8 @@ export interface BenefitDraft {
   frequency: BenefitFrequency;
   notes?: string;
   presetBenefitId?: string;
+  presetNotes?: string;
+  presetSyncedSnapshot?: BenefitPresetSyncSnapshot;
 }
 
 export type BenefitUpdatePatch = Partial<BenefitDraft>;
@@ -133,6 +137,7 @@ export interface AppStoreState {
   data: AppData;
   loadStatus: LoadAppDataResult['status'];
   storageError?: string;
+  detectedSchemaVersion?: number;
 }
 
 type AppStoreAction =
@@ -359,6 +364,11 @@ function createEntityId(prefix: string): string {
 }
 
 export function appStoreReducer(state: AppStoreState, action: AppStoreAction): AppStoreState {
+  // Strict read-only guard: never mutate state when localStorage contains a newer schemaVersion.
+  if (state.loadStatus === 'future-version' && action.type !== 'SET_STORAGE_ERROR') {
+    return state;
+  }
+
   switch (action.type) {
     case 'REDEEM_BENEFIT_FULL': {
       const key = makeBenefitRecordKey(action.benefitId, action.cycleKey);
@@ -946,12 +956,15 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
     }
 
     case 'ADD_BENEFIT': {
+      const benefitToAdd: Benefit = action.benefit.presetBenefitId
+        ? action.benefit
+        : { ...action.benefit, isCustom: action.benefit.isCustom ?? true };
       return {
         ...state,
         data: {
           ...state.data,
           lastModified: action.now,
-          benefits: [...state.data.benefits, action.benefit],
+          benefits: [...state.data.benefits, benefitToAdd],
         },
       };
     }
@@ -961,15 +974,59 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
         if (benefit.id !== action.benefitId) {
           return benefit;
         }
+        const nextTitle =
+          action.patch.title !== undefined ? action.patch.title.trim() : benefit.title;
+        const nextCategory =
+          action.patch.category !== undefined ? action.patch.category.trim() : benefit.category;
+        const nextAmount =
+          action.patch.amount !== undefined
+            ? Math.max(0, roundCurrency(action.patch.amount))
+            : benefit.amount;
+        const nextCurrency =
+          action.patch.currency !== undefined
+            ? action.patch.currency.trim().toUpperCase() || 'USD'
+            : benefit.currency;
+        const nextFrequency =
+          action.patch.frequency !== undefined ? action.patch.frequency : benefit.frequency;
+        const hasNotesPatch = 'notes' in action.patch;
         const trimmedNotes =
           action.patch.notes !== undefined ? action.patch.notes.trim() : undefined;
+        const nextNotes = hasNotesPatch
+          ? trimmedNotes && trimmedNotes.length > 0
+            ? trimmedNotes
+            : undefined
+          : benefit.notes;
+
+        const editedSet = new Set<BenefitEditableField>(benefit.userEditedFields ?? []);
+        if (action.patch.title !== undefined && nextTitle !== benefit.title) {
+          editedSet.add('title');
+        }
+        if (action.patch.category !== undefined && nextCategory !== benefit.category) {
+          editedSet.add('category');
+        }
+        if (action.patch.amount !== undefined && nextAmount !== benefit.amount) {
+          editedSet.add('amount');
+        }
+        if (action.patch.currency !== undefined && nextCurrency !== benefit.currency) {
+          editedSet.add('currency');
+        }
+        if (action.patch.frequency !== undefined && nextFrequency !== benefit.frequency) {
+          editedSet.add('frequency');
+        }
+        if (
+          hasNotesPatch &&
+          (nextNotes?.trim() || undefined) !== (benefit.notes?.trim() || undefined)
+        ) {
+          editedSet.add('notes');
+        }
+
+        const nextUserEditedFields = editedSet.size > 0 ? Array.from(editedSet) : undefined;
+
         return {
           ...benefit,
-          ...(action.patch.title !== undefined ? { title: action.patch.title.trim() } : {}),
-          ...(action.patch.category !== undefined ? { category: action.patch.category.trim() } : {}),
-          ...(action.patch.amount !== undefined
-            ? { amount: Math.max(0, roundCurrency(action.patch.amount)) }
-            : {}),
+          title: nextTitle,
+          category: nextCategory,
+          amount: nextAmount,
           ...('personalValue' in action.patch
             ? {
                 personalValue:
@@ -979,12 +1036,11 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
                     : undefined,
               }
             : {}),
-          ...(action.patch.currency !== undefined
-            ? { currency: action.patch.currency.trim().toUpperCase() || 'USD' }
-            : {}),
-          ...(action.patch.frequency !== undefined ? { frequency: action.patch.frequency } : {}),
-          ...(action.patch.notes !== undefined
-            ? { notes: trimmedNotes && trimmedNotes.length > 0 ? trimmedNotes : undefined }
+          currency: nextCurrency,
+          frequency: nextFrequency,
+          ...(hasNotesPatch ? { notes: nextNotes } : {}),
+          ...(nextUserEditedFields !== undefined
+            ? { userEditedFields: nextUserEditedFields }
             : {}),
         };
       });
@@ -1086,6 +1142,8 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
 export interface AppStoreContextValue {
   data: AppData;
   loadStatus: LoadAppDataResult['status'];
+  isReadOnly: boolean;
+  detectedSchemaVersion?: number;
   storageError?: string;
   isDemoDataLoaded: boolean;
   valuationMode: ValuationMode;
@@ -1139,6 +1197,7 @@ function initializeState(): AppStoreState {
     data: result.data,
     loadStatus: result.status,
     storageError: result.error,
+    detectedSchemaVersion: result.detectedSchemaVersion,
   };
 }
 
@@ -1156,7 +1215,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       return;
     }
     didRunInitialPresetSync.current = true;
-    if (state.data.cards.length === 0) {
+    if (state.loadStatus === 'future-version' || state.data.cards.length === 0) {
       return;
     }
     const nowDate = new Date();
@@ -1170,21 +1229,27 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     if (syncResult.changed) {
       setLastPresetSyncResult(syncResult);
     }
-  }, [state.data]);
+  }, [state.data, state.loadStatus]);
 
   // Automatically mark overdue active vouchers as expired in state & localStorage.
   useEffect(() => {
+    if (state.loadStatus === 'future-version') {
+      return;
+    }
     const todayIso = formatCalendarDate(parseDateInput(new Date()));
     const { expiredIds } = expireOverdueVouchers(state.data.vouchers, todayIso);
     if (expiredIds.length > 0) {
       dispatch({ type: 'SYNC_EXPIRED_VOUCHERS', todayIso });
     }
-  }, [state.data.vouchers]);
+  }, [state.data.vouchers, state.loadStatus]);
 
   // Persist every state change to localStorage automatically.
   useEffect(() => {
     if (isFirstRender.current) {
       isFirstRender.current = false;
+      return;
+    }
+    if (state.loadStatus === 'future-version') {
       return;
     }
     if (skipNextSave.current) {
@@ -1195,7 +1260,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     if (!result.ok && result.error) {
       dispatch({ type: 'SET_STORAGE_ERROR', error: result.error });
     }
-  }, [state.data]);
+  }, [state.data, state.loadStatus]);
 
   const redeemBenefitFull = useCallback((benefitId: string, cycleKey: string, amount: number) => {
     dispatch({
@@ -1395,20 +1460,56 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           : {}),
       };
       const benefits: Benefit[] = benefitDrafts.map((draft) => {
+        const title = draft.title.trim();
+        const category = draft.category.trim() || '其他';
+        const amount = Math.max(0, roundCurrency(draft.amount));
+        const currency = draft.currency.trim().toUpperCase() || 'USD';
         const trimmedNotes = draft.notes?.trim();
+        const trimmedPresetNotes = draft.presetNotes?.trim();
+
+        if (draft.presetBenefitId) {
+          const resolvedPresetNotes = trimmedPresetNotes || trimmedNotes;
+          const snapshot: BenefitPresetSyncSnapshot = draft.presetSyncedSnapshot ?? {
+            title,
+            category,
+            amount,
+            currency,
+            frequency: draft.frequency,
+            ...(resolvedPresetNotes ? { notes: resolvedPresetNotes } : {}),
+          };
+          return {
+            id: createEntityId('ben'),
+            cardId,
+            title,
+            category,
+            amount,
+            ...(draft.personalValue !== undefined && Number.isFinite(draft.personalValue)
+              ? { personalValue: Math.max(0, roundCurrency(draft.personalValue)) }
+              : {}),
+            currency,
+            frequency: draft.frequency,
+            ...(trimmedPresetNotes && trimmedNotes && trimmedNotes !== trimmedPresetNotes
+              ? { notes: trimmedNotes }
+              : {}),
+            presetBenefitId: draft.presetBenefitId,
+            ...(resolvedPresetNotes ? { presetNotes: resolvedPresetNotes } : {}),
+            presetSyncedSnapshot: snapshot,
+          };
+        }
+
         return {
           id: createEntityId('ben'),
           cardId,
-          title: draft.title.trim(),
-          category: draft.category.trim() || '其他',
-          amount: Math.max(0, roundCurrency(draft.amount)),
+          title,
+          category,
+          amount,
           ...(draft.personalValue !== undefined && Number.isFinite(draft.personalValue)
             ? { personalValue: Math.max(0, roundCurrency(draft.personalValue)) }
             : {}),
-          currency: draft.currency.trim().toUpperCase() || 'USD',
+          currency,
           frequency: draft.frequency,
           ...(trimmedNotes ? { notes: trimmedNotes } : {}),
-          ...(draft.presetBenefitId ? { presetBenefitId: draft.presetBenefitId } : {}),
+          isCustom: true,
         };
       });
       dispatch({
@@ -1517,7 +1618,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       currency: benefitDraft.currency.trim().toUpperCase() || 'USD',
       frequency: benefitDraft.frequency,
       ...(trimmedNotes ? { notes: trimmedNotes } : {}),
-      ...(benefitDraft.presetBenefitId ? { presetBenefitId: benefitDraft.presetBenefitId } : {}),
+      ...(benefitDraft.presetBenefitId
+        ? { presetBenefitId: benefitDraft.presetBenefitId }
+        : { isCustom: true }),
     };
     dispatch({
       type: 'ADD_BENEFIT',
@@ -1562,6 +1665,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearAllData = useCallback(() => {
+    if (state.loadStatus === 'future-version') {
+      return;
+    }
     skipNextSave.current = true;
     clearAppData();
     setLastPresetSyncResult(null);
@@ -1569,7 +1675,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       type: 'CLEAR_ALL_DATA',
       now: new Date().toISOString(),
     });
-  }, []);
+  }, [state.loadStatus]);
 
   const dismissPresetSyncBanner = useCallback(() => {
     setLastPresetSyncResult(null);
@@ -1582,6 +1688,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const syncPresetBenefits = useCallback(
     (options?: { resetDismissed?: boolean }): PresetSyncResult => {
+      if (state.loadStatus === 'future-version') {
+        return {
+          data: state.data,
+          changed: false,
+          totalAdded: 0,
+          totalUpdated: 0,
+          totalRemoved: 0,
+          cardDetails: [],
+        };
+      }
       const nowDate = new Date();
       const resolvedPresets = resolveCardPresetsForDate(CARD_PRESETS, nowDate);
       const syncResult = syncAppDataWithPresets(state.data, resolvedPresets, {
@@ -1596,7 +1712,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       }
       return syncResult;
     },
-    [state.data],
+    [state.data, state.loadStatus],
   );
 
   const isDemoDataLoaded = useMemo(
@@ -1606,10 +1722,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [state.data.cards],
   );
 
+  const isReadOnly = state.loadStatus === 'future-version';
+
   const value = useMemo<AppStoreContextValue>(
     () => ({
       data: state.data,
       loadStatus: state.loadStatus,
+      isReadOnly,
+      detectedSchemaVersion: state.detectedSchemaVersion,
       storageError: state.storageError,
       isDemoDataLoaded,
       valuationMode,
@@ -1645,6 +1765,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [
       state.data,
       state.loadStatus,
+      isReadOnly,
+      state.detectedSchemaVersion,
       state.storageError,
       isDemoDataLoaded,
       valuationMode,

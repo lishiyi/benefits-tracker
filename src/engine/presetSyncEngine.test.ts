@@ -383,4 +383,237 @@ describe('syncAppDataWithPresets', () => {
       personalValue: 0,
     });
   });
+
+  it('never overwrites user-edited notes, amount, or frequency on synced preset benefits while syncing non-edited fields', () => {
+    const presetsV2: readonly CardPreset[] = [
+      {
+        id: 'preset-sample-protect',
+        name: 'Sample Protect Card',
+        issuer: 'Sample Bank',
+        bankGroup: 'amex',
+        category: 'travel',
+        tagline: 'Synthetic card for user-edit protection',
+        annualFee: 500,
+        color: '#334155',
+        benefits: [
+          {
+            id: 'protect-ben-1',
+            title: 'Airline Fee Credit',
+            category: '机票', // template upgraded 旅行 -> 机票
+            amount: 250, // template changed 200 -> 250
+            currency: 'USD',
+            frequency: 'semi-annual', // template changed annual-calendar -> semi-annual
+            notes: 'Template v2 note',
+          },
+        ],
+      },
+    ];
+
+    const initial: AppData = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      lastModified: '2026-01-01T00:00:00.000Z',
+      cards: [
+        {
+          id: 'card-protect',
+          name: 'Sample Protect Card',
+          issuer: 'Sample Bank',
+          nickname: '0000',
+          annualFee: 500,
+          anniversaryDate: '03-15',
+          color: '#334155',
+          archived: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          presetId: 'preset-sample-protect',
+        },
+      ],
+      benefits: [
+        {
+          id: 'ben-protect-1',
+          cardId: 'card-protect',
+          title: 'Airline Fee Credit',
+          category: '旅行',
+          amount: 180, // user edited amount
+          currency: 'USD',
+          frequency: 'annual-cardmember', // user edited frequency
+          notes: 'My personal reminder for flight credit',
+          presetBenefitId: 'protect-ben-1',
+          presetNotes: 'Template v1 note',
+          userEditedFields: ['amount', 'frequency', 'notes'],
+          presetSyncedSnapshot: {
+            title: 'Airline Fee Credit',
+            category: '旅行',
+            amount: 200,
+            currency: 'USD',
+            frequency: 'annual-calendar',
+            notes: 'Template v1 note',
+          },
+        },
+      ],
+      benefitRecords: {},
+      vouchers: [],
+    };
+
+    const synced = syncAppDataWithPresets(initial, presetsV2, {
+      now: '2026-12-14T00:00:00.000Z',
+    });
+
+    const merged = synced.data.benefits[0];
+    expect(synced.changed).toBe(true);
+    expect(merged?.notes).toBe('My personal reminder for flight credit');
+    expect(merged?.presetNotes).toBe('Template v2 note');
+    expect(merged?.amount).toBe(180);
+    expect(merged?.frequency).toBe('annual-cardmember');
+    // Unedited field whose template value changed still updates cleanly
+    expect(merged?.category).toBe('机票');
+    expect(merged?.presetSyncedSnapshot?.amount).toBe(250);
+  });
+
+  it('protects diverged frequency on legacy pre-snapshot benefits so cycleKey and redemption records are preserved', () => {
+    const presets: readonly CardPreset[] = [
+      {
+        id: 'preset-legacy-freq',
+        name: 'Sample Legacy Freq Card',
+        issuer: 'Sample Bank',
+        bankGroup: 'chase',
+        category: 'travel',
+        tagline: 'Synthetic legacy card',
+        annualFee: 300,
+        color: '#0f172a',
+        benefits: [
+          {
+            id: 'legacy-travel-credit',
+            title: 'Annual Travel Credit',
+            category: '旅行',
+            amount: 300,
+            currency: 'USD',
+            frequency: 'annual-calendar',
+            notes: 'Template travel rule',
+          },
+        ],
+      },
+    ];
+
+    const recordKey = makeBenefitRecordKey('ben-legacy-1', 'CM-2026-03-15');
+    const initial: AppData = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      lastModified: '2026-01-01T00:00:00.000Z',
+      cards: [
+        {
+          id: 'card-legacy-freq',
+          name: 'Sample Legacy Freq Card',
+          issuer: 'Sample Bank',
+          nickname: '0000',
+          annualFee: 300,
+          anniversaryDate: '03-15',
+          color: '#0f172a',
+          archived: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          presetId: 'preset-legacy-freq',
+        },
+      ],
+      benefits: [
+        {
+          id: 'ben-legacy-1',
+          cardId: 'card-legacy-freq',
+          title: 'Annual Travel Credit',
+          category: '旅行',
+          amount: 300,
+          currency: 'USD',
+          frequency: 'annual-cardmember', // user customized frequency before snapshot metadata existed
+          notes: 'User handwritten note',
+          presetBenefitId: 'legacy-travel-credit',
+        },
+      ],
+      benefitRecords: {
+        [recordKey]: {
+          benefitId: 'ben-legacy-1',
+          cycleKey: 'CM-2026-03-15',
+          usedAmount: 150,
+          skipped: false,
+          updatedAt: '2026-05-01T00:00:00.000Z',
+        },
+      },
+      vouchers: [],
+    };
+
+    const synced = syncAppDataWithPresets(initial, presets, {
+      now: '2026-12-14T00:00:00.000Z',
+    });
+
+    const merged = synced.data.benefits[0];
+    expect(merged?.frequency).toBe('annual-cardmember');
+    expect(merged?.notes).toBe('User handwritten note');
+    expect(merged?.presetNotes).toBe('Template travel rule');
+    expect(synced.data.benefitRecords[recordKey]?.usedAmount).toBe(150);
+  });
+
+  it('does not hijack custom same-title benefits via title fallback or retire them by title', () => {
+    const initial: AppData = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      lastModified: '2026-01-01T00:00:00.000Z',
+      cards: [
+        {
+          id: 'card-custom-collision',
+          name: 'Sample Travel Card',
+          issuer: 'Sample Bank',
+          nickname: '0000',
+          annualFee: 500,
+          anniversaryDate: '03-15',
+          color: '#334155',
+          archived: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          presetId: 'preset-sample-travel',
+          dismissedPresetBenefitIds: ['sample-hotel'],
+        },
+      ],
+      benefits: [
+        {
+          id: 'ben-custom-same-title',
+          cardId: 'card-custom-collision',
+          title: 'New Dining Credit', // exact same title as preset sample-dining
+          category: '餐饮',
+          amount: 99,
+          currency: 'USD',
+          frequency: 'quarterly',
+          notes: 'My custom dining tracker',
+          isCustom: true,
+        },
+        {
+          id: 'ben-custom-retired-title',
+          cardId: 'card-custom-collision',
+          title: 'Retired Shopping Credit', // exact same title as retiredBenefitTitles
+          category: '购物',
+          amount: 40,
+          currency: 'USD',
+          frequency: 'monthly',
+          isCustom: true,
+        },
+      ],
+      benefitRecords: {},
+      vouchers: [],
+    };
+
+    const synced = syncAppDataWithPresets(initial, SAMPLE_PRESETS, {
+      now: '2026-12-14T00:00:00.000Z',
+      createBenefitId: (_cardId, presetBenefitId) => `ben-added-${presetBenefitId}`,
+    });
+
+    // User's custom same-title benefit remains untouched and unlinked
+    const customDining = synced.data.benefits.find((b) => b.id === 'ben-custom-same-title');
+    expect(customDining).toMatchObject({
+      id: 'ben-custom-same-title',
+      amount: 99,
+      frequency: 'quarterly',
+      notes: 'My custom dining tracker',
+      isCustom: true,
+    });
+    expect(customDining?.presetBenefitId).toBeUndefined();
+
+    // User's custom benefit matching a retired title is NOT deleted
+    expect(synced.data.benefits.find((b) => b.id === 'ben-custom-retired-title')).toBeDefined();
+
+    // Template's own dining credit is added cleanly as a separate preset-linked benefit
+    const presetDining = synced.data.benefits.find((b) => b.presetBenefitId === 'sample-dining');
+    expect(presetDining?.id).toBe('ben-added-sample-dining');
+  });
 });

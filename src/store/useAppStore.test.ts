@@ -378,6 +378,83 @@ describe('appStoreReducer', () => {
     expect(afterRevert?.entries).toHaveLength(1);
     expect(afterRevert?.entries?.[0]?.amount).toBe(30);
   });
+
+  it('enforces strict read-only protection in reducer when loadStatus is future-version', () => {
+    const state: AppStoreState = {
+      data: createDemoAppData('2026-05-10'),
+      loadStatus: 'future-version',
+      detectedSchemaVersion: 99,
+      storageError: 'Future version detected',
+    };
+
+    const afterClear = appStoreReducer(state, {
+      type: 'CLEAR_ALL_DATA',
+      now: '2026-05-11T00:00:00.000Z',
+    });
+    expect(afterClear).toBe(state);
+
+    const afterRedeem = appStoreReducer(state, {
+      type: 'REDEEM_BENEFIT_FULL',
+      benefitId: 'demo-ben-rideshare',
+      cycleKey: '2026-05',
+      amount: 15,
+      now: '2026-05-11T00:00:00.000Z',
+    });
+    expect(afterRedeem).toBe(state);
+
+    const afterReplace = appStoreReducer(state, {
+      type: 'REPLACE_APP_DATA',
+      payload: createDemoAppData('2026-06-01'),
+    });
+    expect(afterReplace).toBe(state);
+  });
+
+  it('marks manually added benefits as isCustom and tracks only changed fields in userEditedFields on UPDATE_BENEFIT', () => {
+    const state = createInitialState();
+
+    const added = appStoreReducer(state, {
+      type: 'ADD_BENEFIT',
+      benefit: {
+        id: 'ben-manual-1',
+        cardId: 'demo-card-platinum',
+        title: 'Manual Benefit',
+        category: '餐饮',
+        amount: 20,
+        currency: 'USD',
+        frequency: 'monthly',
+      },
+      now: '2026-05-10T22:00:00.000Z',
+    });
+    expect(added.data.benefits.find((b) => b.id === 'ben-manual-1')?.isCustom).toBe(true);
+
+    // Edit only amount and notes (passing unchanged title/category/currency/frequency like BenefitEditorModal does)
+    const edited = appStoreReducer(added, {
+      type: 'UPDATE_BENEFIT',
+      benefitId: 'ben-manual-1',
+      patch: {
+        title: 'Manual Benefit',
+        category: '餐饮',
+        amount: 35,
+        currency: 'USD',
+        frequency: 'monthly',
+        notes: 'My custom note',
+      },
+      now: '2026-05-10T22:05:00.000Z',
+    });
+    const updated = edited.data.benefits.find((b) => b.id === 'ben-manual-1');
+    expect(updated?.amount).toBe(35);
+    expect(updated?.notes).toBe('My custom note');
+    expect(updated?.userEditedFields).toEqual(['amount', 'notes']);
+
+    // Clearing notes to undefined updates notes cleanly
+    const clearedNotes = appStoreReducer(edited, {
+      type: 'UPDATE_BENEFIT',
+      benefitId: 'ben-manual-1',
+      patch: { notes: undefined },
+      now: '2026-05-10T22:10:00.000Z',
+    });
+    expect(clearedNotes.data.benefits.find((b) => b.id === 'ben-manual-1')?.notes).toBeUndefined();
+  });
 });
 
 

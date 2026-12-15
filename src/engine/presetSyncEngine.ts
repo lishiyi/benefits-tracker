@@ -1,5 +1,11 @@
 import type { BenefitPreset, CardPreset } from '../data/cardPresets';
-import type { AppData, Benefit, Card } from '../types/models';
+import type {
+  AppData,
+  Benefit,
+  BenefitEditableField,
+  BenefitPresetSyncSnapshot,
+  Card,
+} from '../types/models';
 
 export interface CardPresetSyncDetail {
   cardId: string;
@@ -33,6 +39,8 @@ export interface PresetSyncOptions {
   resetDismissed?: boolean;
 }
 
+type MatchKind = 'preset-id' | 'title' | 'legacy-title';
+
 function normalizeText(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, ' ');
 }
@@ -42,6 +50,36 @@ function defaultCreateBenefitId(cardId: string, presetBenefitId: string, index: 
     return `ben-${crypto.randomUUID()}`;
   }
   return `ben-${cardId}-${presetBenefitId}-${index}`;
+}
+
+/** Builds a normalized template snapshot from a `BenefitPreset`. */
+export function buildPresetSyncSnapshot(presetBenefit: BenefitPreset): BenefitPresetSyncSnapshot {
+  const trimmedNotes = presetBenefit.notes?.trim() || undefined;
+  return {
+    title: presetBenefit.title,
+    category: presetBenefit.category,
+    amount: presetBenefit.amount,
+    currency: presetBenefit.currency,
+    frequency: presetBenefit.frequency,
+    ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+  };
+}
+
+function snapshotsEqual(
+  a: BenefitPresetSyncSnapshot | undefined,
+  b: BenefitPresetSyncSnapshot,
+): boolean {
+  if (!a) {
+    return false;
+  }
+  return (
+    a.title === b.title &&
+    a.category === b.category &&
+    a.amount === b.amount &&
+    a.currency === b.currency &&
+    a.frequency === b.frequency &&
+    (a.notes?.trim() || undefined) === (b.notes?.trim() || undefined)
+  );
 }
 
 /**
@@ -75,17 +113,25 @@ export function resolveCardPreset(
   });
 }
 
-function matchesBenefitPreset(benefit: Benefit, presetBenefit: BenefitPreset): boolean {
-  if (benefit.presetBenefitId && benefit.presetBenefitId === presetBenefit.id) {
-    return true;
+function matchBenefitPreset(benefit: Benefit, presetBenefit: BenefitPreset): MatchKind | null {
+  if (benefit.presetBenefitId) {
+    return benefit.presetBenefitId === presetBenefit.id ? 'preset-id' : null;
   }
+
+  // Tightened title fallback: only link unlinked legacy benefits that were neither created
+  // as custom benefits nor explicitly edited by the user.
+  if (benefit.isCustom || (benefit.userEditedFields && benefit.userEditedFields.length > 0)) {
+    return null;
+  }
+
   const normalizedTitle = normalizeText(benefit.title);
   if (normalizedTitle === normalizeText(presetBenefit.title)) {
-    return true;
+    return 'title';
   }
-  return (
-    presetBenefit.legacyTitles?.some((legacy) => normalizeText(legacy) === normalizedTitle) ?? false
-  );
+  if (presetBenefit.legacyTitles?.some((legacy) => normalizeText(legacy) === normalizedTitle)) {
+    return 'legacy-title';
+  }
+  return null;
 }
 
 function isBenefitRetiredByPreset(
@@ -103,7 +149,13 @@ function isBenefitRetiredByPreset(
   ) {
     return true;
   }
-  if (preset.retiredBenefitTitles && preset.retiredBenefitTitles.length > 0) {
+  if (
+    !benefit.presetBenefitId &&
+    !benefit.isCustom &&
+    !(benefit.userEditedFields && benefit.userEditedFields.length > 0) &&
+    preset.retiredBenefitTitles &&
+    preset.retiredBenefitTitles.length > 0
+  ) {
     const normalizedTitle = normalizeText(benefit.title);
     if (preset.retiredBenefitTitles.some((t) => normalizeText(t) === normalizedTitle)) {
       return true;
@@ -112,18 +164,90 @@ function isBenefitRetiredByPreset(
   return false;
 }
 
-function isBenefitDifferentFromPreset(benefit: Benefit, presetBenefit: BenefitPreset): boolean {
-  const expectedNotes = presetBenefit.notes?.trim() || undefined;
-  const currentNotes = benefit.notes?.trim() || undefined;
-  return (
-    benefit.title !== presetBenefit.title ||
-    benefit.category !== presetBenefit.category ||
-    benefit.amount !== presetBenefit.amount ||
-    benefit.currency !== presetBenefit.currency ||
-    benefit.frequency !== presetBenefit.frequency ||
-    currentNotes !== expectedNotes ||
-    benefit.presetBenefitId !== presetBenefit.id
-  );
+function mergeBenefitWithPreset(
+  existing: Benefit,
+  presetBenefit: BenefitPreset,
+  matchKind: MatchKind,
+): { merged: Benefit; anyChange: boolean; isSubstantiveChange: boolean } {
+  const editedSet = new Set<BenefitEditableField>(existing.userEditedFields ?? []);
+  const prevSnapshot = existing.presetSyncedSnapshot;
+  const nextSnapshot = buildPresetSyncSnapshot(presetBenefit);
+
+  const shouldUpdateCoreField = (
+    field: 'title' | 'category' | 'amount' | 'currency' | 'frequency',
+  ): boolean => {
+    if (editedSet.has(field)) {
+      return false;
+    }
+    if (prevSnapshot) {
+      const templateChanged = prevSnapshot[field] !== nextSnapshot[field];
+      const userDiverged = existing[field] !== prevSnapshot[field];
+      return templateChanged && !userDiverged;
+    }
+    // Legacy benefit without historical sync snapshot:
+    // Protect diverged `frequency` from forced reset (which would shift cycleKey and hide records)
+    // unless matched via an explicit template revamp (`legacy-title`).
+    if (field === 'frequency') {
+      return existing.frequency !== nextSnapshot.frequency && matchKind === 'legacy-title';
+    }
+    return existing[field] !== nextSnapshot[field];
+  };
+
+  const nextTitle = shouldUpdateCoreField('title') ? nextSnapshot.title : existing.title;
+  const nextCategory = shouldUpdateCoreField('category') ? nextSnapshot.category : existing.category;
+  const nextAmount = shouldUpdateCoreField('amount') ? nextSnapshot.amount : existing.amount;
+  const nextCurrency = shouldUpdateCoreField('currency') ? nextSnapshot.currency : existing.currency;
+  const nextFrequency = shouldUpdateCoreField('frequency')
+    ? nextSnapshot.frequency
+    : existing.frequency;
+
+  const coreFieldChanged =
+    nextTitle !== existing.title ||
+    nextCategory !== existing.category ||
+    nextAmount !== existing.amount ||
+    nextCurrency !== existing.currency ||
+    nextFrequency !== existing.frequency;
+
+  // Never overwrite user `notes`; keep template usage guidance in `presetNotes`.
+  const prevPresetNotes = existing.presetNotes?.trim() || undefined;
+  const nextPresetNotes = nextSnapshot.notes;
+  const presetNotesChanged = prevPresetNotes !== nextPresetNotes;
+  const visiblePresetNotesChanged =
+    presetNotesChanged &&
+    !existing.notes &&
+    (prevSnapshot !== undefined || prevPresetNotes !== undefined);
+
+  const metadataChanged =
+    existing.presetBenefitId !== presetBenefit.id ||
+    presetNotesChanged ||
+    !snapshotsEqual(prevSnapshot, nextSnapshot);
+
+  const anyChange = coreFieldChanged || metadataChanged;
+  if (!anyChange) {
+    return { merged: existing, anyChange: false, isSubstantiveChange: false };
+  }
+
+  const merged: Benefit = {
+    ...existing,
+    title: nextTitle,
+    category: nextCategory,
+    amount: nextAmount,
+    currency: nextCurrency,
+    frequency: nextFrequency,
+    presetBenefitId: presetBenefit.id,
+    presetSyncedSnapshot: nextSnapshot,
+  };
+  if (nextPresetNotes) {
+    merged.presetNotes = nextPresetNotes;
+  } else {
+    delete merged.presetNotes;
+  }
+
+  return {
+    merged,
+    anyChange: true,
+    isSubstantiveChange: coreFieldChanged || visiblePresetNotesChanged,
+  };
 }
 
 /**
@@ -131,7 +255,10 @@ function isBenefitDifferentFromPreset(benefit: Benefit, presetBenefit: BenefitPr
  * to matching user cards while preserving:
  * - Existing `Benefit.id` values (so `benefitRecords` redemption history is never lost)
  * - Existing user-defined `Benefit.personalValue` valuations (including `0`)
- * - Custom user-added benefits (those not linked to or retired by the template)
+ * - User-written `Benefit.notes` (template notes sync into `Benefit.presetNotes`)
+ * - User-edited fields (`Benefit.userEditedFields` / diverged fields vs `presetSyncedSnapshot`)
+ * - Legacy diverged `frequency` values so `cycleKey` never shifts unexpectedly
+ * - Custom user-added benefits (`isCustom` or edited unlinked benefits are never hijacked by title)
  * - User's explicitly unchecked/deleted preset benefits (`card.dismissedPresetBenefitIds`)
  * - Synthetic demo cards (`demo-card-*`) and archived cards (unless `includeArchived: true`)
  */
@@ -195,39 +322,36 @@ export function syncAppDataWithPresets(
     const newlyAddedForCard: Benefit[] = [];
 
     for (const presetBenefit of preset.benefits) {
-      const existing = cardBenefits.find(
-        (b) => !matchedBenefitIds.has(b.id) && matchesBenefitPreset(b, presetBenefit),
-      );
+      let existing: Benefit | undefined;
+      let matchKind: MatchKind | null = null;
+      for (const candidate of cardBenefits) {
+        if (matchedBenefitIds.has(candidate.id)) {
+          continue;
+        }
+        const kind = matchBenefitPreset(candidate, presetBenefit);
+        if (kind) {
+          existing = candidate;
+          matchKind = kind;
+          break;
+        }
+      }
 
-      if (existing) {
+      if (existing && matchKind) {
         matchedBenefitIds.add(existing.id);
-        if (isBenefitDifferentFromPreset(existing, presetBenefit)) {
-          const isSubstantiveChange =
-            existing.title !== presetBenefit.title ||
-            existing.category !== presetBenefit.category ||
-            existing.amount !== presetBenefit.amount ||
-            existing.currency !== presetBenefit.currency ||
-            existing.frequency !== presetBenefit.frequency ||
-            (existing.notes?.trim() || undefined) !== (presetBenefit.notes?.trim() || undefined);
-
-          const trimmedNotes = presetBenefit.notes?.trim();
-          updatedByExistingId.set(existing.id, {
-            ...existing,
-            title: presetBenefit.title,
-            category: presetBenefit.category,
-            amount: presetBenefit.amount,
-            currency: presetBenefit.currency,
-            frequency: presetBenefit.frequency,
-            presetBenefitId: presetBenefit.id,
-            ...(trimmedNotes ? { notes: trimmedNotes } : { notes: undefined }),
-          });
+        const { merged, anyChange, isSubstantiveChange } = mergeBenefitWithPreset(
+          existing,
+          presetBenefit,
+          matchKind,
+        );
+        if (anyChange) {
+          updatedByExistingId.set(existing.id, merged);
           anyStructuralChange = true;
           if (isSubstantiveChange) {
-            updatedTitles.push(presetBenefit.title);
+            updatedTitles.push(merged.title);
           }
         }
       } else if (!dismissedSet.has(presetBenefit.id)) {
-        const trimmedNotes = presetBenefit.notes?.trim();
+        const snapshot = buildPresetSyncSnapshot(presetBenefit);
         newlyAddedForCard.push({
           id: createBenefitId(card.id, presetBenefit.id, newBenefitCounter++),
           cardId: card.id,
@@ -237,7 +361,8 @@ export function syncAppDataWithPresets(
           currency: presetBenefit.currency,
           frequency: presetBenefit.frequency,
           presetBenefitId: presetBenefit.id,
-          ...(trimmedNotes ? { notes: trimmedNotes } : {}),
+          ...(snapshot.notes ? { presetNotes: snapshot.notes } : {}),
+          presetSyncedSnapshot: snapshot,
         });
         addedTitles.push(presetBenefit.title);
         anyStructuralChange = true;

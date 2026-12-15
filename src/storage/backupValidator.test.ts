@@ -371,4 +371,63 @@ describe('backupValidator', () => {
     ];
     expect(validateAppDataBackup(JSON.stringify(badDeadline)).ok).toBe(false);
   });
+
+  it('validates and round-trips optional Benefit preset-sync metadata while rejecting malformed entries', () => {
+    const sample = createValidSampleAppData();
+    sample.benefits[0] = {
+      ...sample.benefits[0]!,
+      notes: 'My personal dining note',
+      presetBenefitId: 'sample-dining-1',
+      presetNotes: 'Template enrollment required',
+      isCustom: true,
+      userEditedFields: ['amount', 'notes'],
+      presetSyncedSnapshot: {
+        title: 'Monthly Dining Credit',
+        category: 'dining',
+        amount: 10,
+        currency: 'USD',
+        frequency: 'monthly',
+        notes: 'Template enrollment required',
+      },
+    };
+
+    const exported = serializeAppDataForBackup(sample);
+    const validated = validateAppDataBackup(exported);
+    expect(validated.ok).toBe(true);
+    if (validated.ok) {
+      expect(validated.data.benefits[0]).toEqual(sample.benefits[0]);
+    }
+
+    // Reject unknown field name in userEditedFields
+    const badEditedField = createValidSampleAppData();
+    (badEditedField.benefits[0] as unknown as Record<string, unknown>).userEditedFields = [
+      'unknownField',
+    ];
+    expect(validateAppDataBackup(JSON.stringify(badEditedField)).ok).toBe(false);
+
+    // Reject invalid snapshot frequency
+    const badSnapshotFreq = createValidSampleAppData();
+    (badSnapshotFreq.benefits[0] as unknown as Record<string, unknown>).presetSyncedSnapshot = {
+      title: 'Credit',
+      category: 'dining',
+      amount: 10,
+      currency: 'USD',
+      frequency: 'weekly',
+    };
+    expect(validateAppDataBackup(JSON.stringify(badSnapshotFreq)).ok).toBe(false);
+
+    // Accept recovered card with empty anniversaryDate and legacy missing nickname/archived
+    const legacyCardBackup = createValidSampleAppData();
+    const rawCard = legacyCardBackup.cards[0] as unknown as Record<string, unknown>;
+    delete rawCard.nickname;
+    delete rawCard.archived;
+    rawCard.anniversaryDate = '';
+    const legacyResult = validateAppDataBackup(JSON.stringify(legacyCardBackup));
+    expect(legacyResult.ok).toBe(true);
+    if (legacyResult.ok) {
+      expect(legacyResult.data.cards[0]?.nickname).toBe('');
+      expect(legacyResult.data.cards[0]?.archived).toBe(false);
+      expect(legacyResult.data.cards[0]?.anniversaryDate).toBe('');
+    }
+  });
 });

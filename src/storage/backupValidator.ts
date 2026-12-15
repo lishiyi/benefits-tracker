@@ -14,7 +14,9 @@ import {
   makeBenefitRecordKey,
   type AppData,
   type Benefit,
+  type BenefitEditableField,
   type BenefitFrequency,
+  type BenefitPresetSyncSnapshot,
   type BenefitRecord,
   type BenefitRedemptionEntry,
   type BenefitRedemptionStatus,
@@ -83,6 +85,15 @@ const VALID_RENEWAL_DECISIONS: ReadonlySet<string> = new Set<RenewalDecision>([
   'downgrade',
   'cancel',
   'undecided',
+]);
+
+const VALID_EDITABLE_FIELDS: ReadonlySet<string> = new Set<BenefitEditableField>([
+  'title',
+  'category',
+  'amount',
+  'currency',
+  'frequency',
+  'notes',
 ]);
 
 const MAX_REPORTED_ERRORS = 12;
@@ -200,6 +211,25 @@ export function toCanonicalAppData(data: AppData): AppData {
     frequency: benefit.frequency,
     ...(benefit.notes !== undefined ? { notes: benefit.notes } : {}),
     ...(benefit.presetBenefitId !== undefined ? { presetBenefitId: benefit.presetBenefitId } : {}),
+    ...(benefit.presetNotes !== undefined ? { presetNotes: benefit.presetNotes } : {}),
+    ...(benefit.isCustom === true ? { isCustom: true } : {}),
+    ...(benefit.userEditedFields && benefit.userEditedFields.length > 0
+      ? { userEditedFields: [...benefit.userEditedFields] }
+      : {}),
+    ...(benefit.presetSyncedSnapshot !== undefined
+      ? {
+          presetSyncedSnapshot: {
+            title: benefit.presetSyncedSnapshot.title,
+            category: benefit.presetSyncedSnapshot.category,
+            amount: benefit.presetSyncedSnapshot.amount,
+            currency: benefit.presetSyncedSnapshot.currency,
+            frequency: benefit.presetSyncedSnapshot.frequency,
+            ...(benefit.presetSyncedSnapshot.notes !== undefined
+              ? { notes: benefit.presetSyncedSnapshot.notes }
+              : {}),
+          },
+        }
+      : {}),
   }));
 
   const benefitRecords: Record<string, BenefitRecord> = {};
@@ -376,30 +406,37 @@ export function validateAppDataBackup(
       pushError(errors, `cards[${i}].issuer 必须是字符串。`);
       continue;
     }
-    if (typeof item.nickname !== 'string') {
-      pushError(errors, `cards[${i}].nickname 必须是字符串。`);
+    if (item.nickname !== undefined && typeof item.nickname !== 'string') {
+      pushError(errors, `cards[${i}].nickname 若存在必须是字符串。`);
       continue;
     }
     if (!isNonNegativeFiniteNumber(item.annualFee)) {
       pushError(errors, `cards[${i}].annualFee 必须是大于等于 0 的数字。`);
       continue;
     }
-    if (typeof item.anniversaryDate !== 'string') {
+    if (item.anniversaryDate !== undefined && typeof item.anniversaryDate !== 'string') {
       pushError(errors, `cards[${i}].anniversaryDate 必须是 MM-DD 字符串。`);
       continue;
     }
-    try {
-      parseAnniversaryDate(item.anniversaryDate);
-    } catch {
-      pushError(errors, `cards[${i}].anniversaryDate ("${item.anniversaryDate}") 不是合法的 MM-DD 日期。`);
-      continue;
+    const normalizedAnniversaryDate =
+      typeof item.anniversaryDate === 'string' ? item.anniversaryDate.trim() : '';
+    if (normalizedAnniversaryDate.length > 0) {
+      try {
+        parseAnniversaryDate(normalizedAnniversaryDate);
+      } catch {
+        pushError(
+          errors,
+          `cards[${i}].anniversaryDate ("${normalizedAnniversaryDate}") 不是合法的 MM-DD 日期。`,
+        );
+        continue;
+      }
     }
     if (!isNonEmptyString(item.color)) {
       pushError(errors, `cards[${i}].color 必须是非空字符串。`);
       continue;
     }
-    if (typeof item.archived !== 'boolean') {
-      pushError(errors, `cards[${i}].archived 必须是布尔值。`);
+    if (item.archived !== undefined && typeof item.archived !== 'boolean') {
+      pushError(errors, `cards[${i}].archived 若存在必须是布尔值。`);
       continue;
     }
     if (!isValidIsoTimestamp(item.createdAt)) {
@@ -585,11 +622,11 @@ export function validateAppDataBackup(
       id: item.id,
       name: item.name,
       issuer: item.issuer,
-      nickname: item.nickname,
+      nickname: typeof item.nickname === 'string' ? item.nickname : '',
       annualFee: item.annualFee,
-      anniversaryDate: item.anniversaryDate,
+      anniversaryDate: normalizedAnniversaryDate,
       color: item.color,
-      archived: item.archived,
+      archived: typeof item.archived === 'boolean' ? item.archived : false,
       createdAt: item.createdAt,
       ...(item.presetId !== undefined ? { presetId: item.presetId } : {}),
       ...(item.dismissedPresetBenefitIds && item.dismissedPresetBenefitIds.length > 0
@@ -656,6 +693,78 @@ export function validateAppDataBackup(
       pushError(errors, `benefits[${i}].presetBenefitId 若存在必须是字符串。`);
       continue;
     }
+    if (!isOptionalString(item.presetNotes)) {
+      pushError(errors, `benefits[${i}].presetNotes 若存在必须是字符串。`);
+      continue;
+    }
+    if (item.isCustom !== undefined && typeof item.isCustom !== 'boolean') {
+      pushError(errors, `benefits[${i}].isCustom 若存在必须是布尔值。`);
+      continue;
+    }
+
+    let validatedUserEditedFields: BenefitEditableField[] | undefined;
+    if (item.userEditedFields !== undefined) {
+      if (
+        !Array.isArray(item.userEditedFields) ||
+        !item.userEditedFields.every(
+          (field) => typeof field === 'string' && VALID_EDITABLE_FIELDS.has(field),
+        )
+      ) {
+        pushError(
+          errors,
+          `benefits[${i}].userEditedFields 若存在必须是合法的字段名称数组。`,
+        );
+        continue;
+      }
+      const deduped = Array.from(new Set(item.userEditedFields as BenefitEditableField[]));
+      if (deduped.length > 0) {
+        validatedUserEditedFields = deduped;
+      }
+    }
+
+    let validatedSnapshot: BenefitPresetSyncSnapshot | undefined;
+    if (item.presetSyncedSnapshot !== undefined) {
+      const snap = item.presetSyncedSnapshot;
+      if (!isPlainObject(snap)) {
+        pushError(errors, `benefits[${i}].presetSyncedSnapshot 若存在必须是对象。`);
+        continue;
+      }
+      if (!isNonEmptyString(snap.title)) {
+        pushError(errors, `benefits[${i}].presetSyncedSnapshot.title 必须是非空字符串。`);
+        continue;
+      }
+      if (typeof snap.category !== 'string') {
+        pushError(errors, `benefits[${i}].presetSyncedSnapshot.category 必须是字符串。`);
+        continue;
+      }
+      if (!isNonNegativeFiniteNumber(snap.amount)) {
+        pushError(errors, `benefits[${i}].presetSyncedSnapshot.amount 必须是大于等于 0 的数字。`);
+        continue;
+      }
+      if (!isNonEmptyString(snap.currency)) {
+        pushError(errors, `benefits[${i}].presetSyncedSnapshot.currency 必须是非空字符串。`);
+        continue;
+      }
+      if (typeof snap.frequency !== 'string' || !VALID_FREQUENCIES.has(snap.frequency)) {
+        pushError(
+          errors,
+          `benefits[${i}].presetSyncedSnapshot.frequency ("${String(snap.frequency)}") 不是合法的周期类型。`,
+        );
+        continue;
+      }
+      if (!isOptionalString(snap.notes)) {
+        pushError(errors, `benefits[${i}].presetSyncedSnapshot.notes 若存在必须是字符串。`);
+        continue;
+      }
+      validatedSnapshot = {
+        title: snap.title,
+        category: snap.category,
+        amount: snap.amount,
+        currency: snap.currency,
+        frequency: snap.frequency as BenefitFrequency,
+        ...(snap.notes !== undefined ? { notes: snap.notes } : {}),
+      };
+    }
 
     benefitIds.add(item.id);
     benefits.push({
@@ -669,6 +778,12 @@ export function validateAppDataBackup(
       frequency: item.frequency as BenefitFrequency,
       ...(item.notes !== undefined ? { notes: item.notes } : {}),
       ...(item.presetBenefitId !== undefined ? { presetBenefitId: item.presetBenefitId } : {}),
+      ...(item.presetNotes !== undefined ? { presetNotes: item.presetNotes } : {}),
+      ...(item.isCustom === true ? { isCustom: true } : {}),
+      ...(validatedUserEditedFields !== undefined
+        ? { userEditedFields: validatedUserEditedFields }
+        : {}),
+      ...(validatedSnapshot !== undefined ? { presetSyncedSnapshot: validatedSnapshot } : {}),
     });
   }
 

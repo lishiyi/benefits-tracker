@@ -151,7 +151,10 @@ function isRotatingQuarterlyBenefit(benefit: Benefit): boolean {
   if (benefit.presetBenefitId && Boolean(ROTATING_CATEGORY_CALENDARS[benefit.presetBenefitId])) {
     return true;
   }
-  return ROTATING_KEYWORD_RE.test(benefit.title) || ROTATING_KEYWORD_RE.test(benefit.notes ?? '');
+  return (
+    ROTATING_KEYWORD_RE.test(benefit.title) ||
+    ROTATING_KEYWORD_RE.test(benefit.notes ?? benefit.presetNotes ?? '')
+  );
 }
 
 function formatTotalByCurrency(items: readonly { amount: number; currency: string }[]): string {

@@ -280,7 +280,8 @@ export function RadarItemCard({
   const isSkipped = item.status === 'skipped';
   const isAwaitingOnly = item.status === 'awaiting-credit';
   const hasPending = !isResolved && item.pendingAmount > 0;
-  const summaryNote = item.record?.note || item.benefit.notes;
+  const displayBenefitNote = item.benefit.notes || item.benefit.presetNotes;
+  const summaryNote = item.record?.note || displayBenefitNote;
   const categoryMeta = getBenefitCategoryMeta(item.benefit.category);
   const CategoryIcon = categoryMeta.icon;
   const isCustomPersonal =
@@ -528,13 +529,13 @@ export function RadarItemCard({
               )}
             </div>
 
-            {item.benefit.notes && (
+            {displayBenefitNote && (
               <p className="whitespace-pre-line leading-relaxed text-slate-600 dark:text-slate-300">
-                {item.benefit.notes}
+                {displayBenefitNote}
               </p>
             )}
 
-            {item.record?.note && item.record.note !== item.benefit.notes && (
+            {item.record?.note && item.record.note !== displayBenefitNote && (
               <p className="whitespace-pre-line leading-relaxed text-slate-600 dark:text-slate-300">
                 核销备注：{item.record.note}
               </p>

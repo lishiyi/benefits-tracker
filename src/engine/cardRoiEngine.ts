@@ -265,7 +265,12 @@ function buildBenefitItemsForCard(
     if (benefit.cardId !== card.id) {
       continue;
     }
-    const cycle = calculateBenefitCycle(benefit, card.anniversaryDate, todayIso);
+    let cycle;
+    try {
+      cycle = calculateBenefitCycle(benefit, card.anniversaryDate, todayIso);
+    } catch {
+      cycle = calculateBenefitCycle({ frequency: 'annual-calendar' }, undefined, todayIso);
+    }
     const recordKey = makeBenefitRecordKey(benefit.id, cycle.cycleKey);
     const record = data.benefitRecords[recordKey];
     items.push(buildBenefitRadarItem(benefit, card, record, todayIso, valuationMode));
@@ -300,7 +305,12 @@ export function buildCardsPortfolio(
   const archivedCards: CardPortfolioItem[] = [];
 
   for (const card of data.cards) {
-    const anniversary = calculateDaysUntilNextAnniversary(card.anniversaryDate, todayIso);
+    let anniversary: AnniversaryCountdown;
+    try {
+      anniversary = calculateDaysUntilNextAnniversary(card.anniversaryDate, todayIso);
+    } catch {
+      anniversary = { daysUntil: 0, nextAnniversaryDate: '', isToday: false };
+    }
     const roi = calculateCardAnnualRoi(
       card,
       data.benefits,

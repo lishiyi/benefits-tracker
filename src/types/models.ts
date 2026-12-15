@@ -80,6 +80,23 @@ export interface Card {
   renewalReviews?: RenewalReview[];
 }
 
+export type BenefitEditableField =
+  | 'title'
+  | 'category'
+  | 'amount'
+  | 'currency'
+  | 'frequency'
+  | 'notes';
+
+export interface BenefitPresetSyncSnapshot {
+  title: string;
+  category: string;
+  amount: number;
+  currency: string;
+  frequency: BenefitFrequency;
+  notes?: string;
+}
+
 export interface Benefit {
   id: string;
   cardId: string;
@@ -93,6 +110,14 @@ export interface Benefit {
   notes?: string;
   /** Optional preset benefit ID linking this benefit to its template definition. */
   presetBenefitId?: string;
+  /** Optional template-provided usage notes stored separately so sync never overwrites user `notes`. */
+  presetNotes?: string;
+  /** Marks a user-created benefit so title-based preset fallback will not take it over. */
+  isCustom?: boolean;
+  /** Fields explicitly modified by the user; preset sync will never overwrite these fields. */
+  userEditedFields?: BenefitEditableField[];
+  /** Last synced template values used to detect whether the template itself changed since last sync. */
+  presetSyncedSnapshot?: BenefitPresetSyncSnapshot;
 }
 
 export interface BenefitRedemptionEntry {
