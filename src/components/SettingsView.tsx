@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
+  CalendarPlus,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -79,6 +80,7 @@ import { CURRENT_SCHEMA_VERSION, type AppData } from '../types/models';
 import { formatTimestamp } from '../utils/formatters';
 import { BackupImportModal } from './BackupImportModal';
 import { ConfirmDialog } from './ConfirmDialog';
+import { IcsExportPanel } from './IcsExportModal';
 import { SyncConflictModal } from './SyncConflictModal';
 
 interface PendingImportState {
@@ -1196,7 +1198,26 @@ export function SettingsView() {
         )}
       </section>
 
-      {/* Section 2: Local JSON Backup & Restore */}
+      {/* Section 2: Calendar Reminders Export (.ics) */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="mb-4 flex items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+            <CalendarPlus className="h-4.5 w-4.5" aria-hidden="true" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white sm:text-base">
+              日历提醒导出（.ics）
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              将卡券到期、年费退费窗口与月度/季度福利扫尾日导入系统日历，享受原生推送提醒
+            </p>
+          </div>
+        </div>
+
+        <IcsExportPanel />
+      </section>
+
+      {/* Section 3: Local JSON Backup & Restore */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">

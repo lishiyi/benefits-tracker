@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { RefreshCw, Sparkles, X } from 'lucide-react';
+import { CalendarPlus, RefreshCw, Sparkles, X } from 'lucide-react';
 import { AppShell, type NavTab } from './components/AppShell';
 import { CardsView } from './components/CardsView';
 import { DashboardView } from './components/DashboardView';
+import { IcsExportModal } from './components/IcsExportModal';
 import { SettingsView } from './components/SettingsView';
 import { VouchersView } from './components/VouchersView';
 import { buildDashboardSnapshot } from './engine/dashboardEngine';
@@ -39,6 +40,7 @@ function CardPerkWorkspace() {
   const { data, lastPresetSyncResult, dismissPresetSyncBanner } = useAppStore();
   const [activeTab, setActiveTab] = useState<NavTab>('radar');
   const [isDark, setIsDark] = useState<boolean>(loadInitialDarkMode);
+  const [icsModalOpen, setIcsModalOpen] = useState(false);
   const [updateState, setUpdateState] = useState<AppUpdateState>(getAppUpdateState);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [gdriveRuntime, setGdriveRuntime] = useState<GoogleDriveRuntimeSnapshot>(
@@ -204,13 +206,25 @@ function CardPerkWorkspace() {
   };
 
   return (
-    <AppShell
-      activeTab={activeTab}
-      onTabChange={setActiveTab}
-      urgentBadgeCount={urgentBadgeCount}
-      isDark={isDark}
-      onToggleTheme={() => setIsDark((prev) => !prev)}
-    >
+    <>
+      <AppShell
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        urgentBadgeCount={urgentBadgeCount}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((prev) => !prev)}
+        headerRight={
+          <button
+            type="button"
+            onClick={() => setIcsModalOpen(true)}
+            aria-label="导出日历提醒 (.ics)"
+            title="导出日历提醒 (.ics)"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+          >
+            <CalendarPlus className="h-4 w-4" aria-hidden="true" />
+          </button>
+        }
+      >
       {updateState.status === 'ready' && (
         <div
           role="status"
@@ -282,6 +296,9 @@ function CardPerkWorkspace() {
         <SettingsView />
       )}
     </AppShell>
+
+    <IcsExportModal open={icsModalOpen} onClose={() => setIcsModalOpen(false)} />
+    </>
   );
 }
 
