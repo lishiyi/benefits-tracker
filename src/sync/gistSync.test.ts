@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { serializeAppDataForBackup } from '../storage/backupValidator';
 import { STORAGE_KEY, type StorageLike } from '../storage/localStore';
 import { CURRENT_SCHEMA_VERSION, type AppData } from '../types/models';
@@ -13,6 +13,14 @@ import {
   pushToGist,
   saveGistConfig,
 } from './gistSync';
+import {
+  createEmptyGoogleDriveConfig,
+  loadGoogleDriveConfig,
+  pushToGoogleDrive,
+  saveGoogleDriveConfig,
+} from './googleDriveSync';
+import { computeAppDataContentHash, resetSyncLockForTesting } from './syncCommon';
+import { applyCrossProviderPullGuard } from './syncCoordinator';
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike {
   const store = new Map<string, string>(Object.entries(initial));
@@ -59,8 +67,13 @@ function createJsonResponse(body: unknown, status: number = 200): Response {
   });
 }
 
-describe('gistSync credential isolation', () => {
-  it('stores token and gistId under an isolated key separate from AppData', () => {
+afterEach(() => {
+  resetSyncLockForTesting();
+  vi.restoreAllMocks();
+});
+
+describe('gistSync credential isolation & lastSyncedHash persistence', () => {
+  it('stores token, gistId, and lastSyncedHash under an isolated key separate from AppData and supports legacy configs', () => {
     const storage = createMemoryStorage();
     saveGistConfig(
       {
@@ -68,6 +81,7 @@ describe('gistSync credential isolation', () => {
         gistId: '  abc123gist  ',
         lastSyncedAt: '2026-12-12T10:00:00.000Z',
         lastSyncedDirection: 'push',
+        lastSyncedHash: '  0123456789abcdef  ',
       },
       storage,
     );
@@ -81,6 +95,22 @@ describe('gistSync credential isolation', () => {
       gistId: 'abc123gist',
       lastSyncedAt: '2026-12-12T10:00:00.000Z',
       lastSyncedDirection: 'push',
+      lastSyncedHash: '0123456789abcdef',
+    });
+
+    // Backward compatibility: legacy stored JSON without lastSyncedHash loads cleanly
+    const legacyStorage = createMemoryStorage({
+      [GIST_CONFIG_STORAGE_KEY]: JSON.stringify({
+        token: 'ghp_legacy',
+        gistId: 'legacy-id',
+        lastSyncedAt: '2026-12-01T00:00:00.000Z',
+      }),
+    });
+    expect(loadGistConfig(legacyStorage)).toEqual({
+      token: 'ghp_legacy',
+      gistId: 'legacy-id',
+      lastSyncedAt: '2026-12-01T00:00:00.000Z',
+      lastSyncedDirection: undefined,
     });
 
     expect(clearGistConfig(storage)).toBe(true);
@@ -89,13 +119,21 @@ describe('gistSync credential isolation', () => {
 });
 
 describe('evaluateSyncConflict', () => {
-  it('allows push when local is strictly newer and flags conflict when remote is newer', () => {
+  it('allows push when only local changed from baseline and flags conflict when remote is newer or baseline is absent', () => {
     const older = makeAppData('2026-12-10T10:00:00.000Z', 'Old Card');
     const newer = makeAppData('2026-12-12T10:00:00.000Z', 'New Card');
 
-    const safePush = evaluateSyncConflict('push', newer, older);
+    // With matching baseline, only local changed -> safe push
+    const safePush = evaluateSyncConflict('push', newer, older, {
+      lastSyncedHash: computeAppDataContentHash(older),
+    });
     expect(safePush.hasConflict).toBe(false);
     expect(safePush.inSync).toBe(false);
+
+    // Without baseline and both non-empty -> uninitialized-divergence conflict
+    const noBaselinePush = evaluateSyncConflict('push', newer, older);
+    expect(noBaselinePush.hasConflict).toBe(true);
+    expect(noBaselinePush.reason).toBe('uninitialized-divergence');
 
     const conflictPush = evaluateSyncConflict('push', older, newer);
     expect(conflictPush.hasConflict).toBe(true);
@@ -162,6 +200,7 @@ describe('gistSync API operations (mocked fetch)', () => {
       gistId: 'new-private-gist-id',
       htmlUrl: 'https://gist.github.com/new-private-gist-id',
       syncedAt: '2026-12-12T12:05:00.000Z',
+      contentHash: computeAppDataContentHash(localData),
     });
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -230,12 +269,23 @@ describe('gistSync API operations (mocked fetch)', () => {
         }),
       );
 
-    const result = await pushToGist({ token: 'ghp_demo', gistId: 'gist-123' }, localNewer, {
-      fetchImpl: mockFetch,
-      now: '2026-12-12T15:01:00.000Z',
-    });
+    const storage = createMemoryStorage();
+    const result = await pushToGist(
+      {
+        token: 'ghp_demo',
+        gistId: 'gist-123',
+        lastSyncedHash: computeAppDataContentHash(remoteOlder),
+      },
+      localNewer,
+      {
+        fetchImpl: mockFetch,
+        storage,
+        now: '2026-12-12T15:01:00.000Z',
+      },
+    );
 
     expect(result.status).toBe('pushed');
+    expect(loadGistConfig(storage).lastSyncedHash).toBe(computeAppDataContentHash(localNewer));
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(mockFetch.mock.calls[0]?.[1]?.method).toBe('GET');
     expect(mockFetch.mock.calls[1]?.[1]?.method).toBe('PATCH');
@@ -269,14 +319,26 @@ describe('gistSync API operations (mocked fetch)', () => {
         },
       }),
     );
-    const pulled = await pullFromGist({ token: 'ghp_demo', gistId: 'gist-123' }, localOlder, {
-      fetchImpl: pullFetch,
-      now: '2026-12-12T11:05:00.000Z',
-    });
+    const pullStorage = createMemoryStorage();
+    const pulled = await pullFromGist(
+      {
+        token: 'ghp_demo',
+        gistId: 'gist-123',
+        lastSyncedHash: computeAppDataContentHash(localOlder),
+      },
+      localOlder,
+      {
+        fetchImpl: pullFetch,
+        storage: pullStorage,
+        now: '2026-12-12T11:05:00.000Z',
+      },
+    );
     expect(pulled.status).toBe('pulled');
     if (pulled.status === 'pulled') {
       expect(pulled.data).toEqual(remoteNewer);
+      expect(pulled.contentHash).toBe(computeAppDataContentHash(remoteNewer));
     }
+    expect(loadGistConfig(pullStorage).lastSyncedHash).toBe(computeAppDataContentHash(remoteNewer));
 
     // 2. Conflict when local is newer than remote
     const conflictFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
@@ -356,5 +418,110 @@ describe('gistSync API operations (mocked fetch)', () => {
       expect(errRes.statusCode).toBe(401);
       expect(errRes.error).toContain('Token');
     }
+  });
+
+  it('persists Gist lastSyncedHash, detects 3-way conflicts, and guards cross-provider pulls from autoSync clobbering', async () => {
+    const storage = createMemoryStorage();
+    const baseData = makeAppData('2026-12-10T09:00:00.000Z', 'Base Card');
+    const gistRemoteData = makeAppData('2026-12-12T12:00:00.000Z', 'Gist Updated Card');
+    const driveRemoteData = makeAppData('2026-12-11T12:00:00.000Z', 'Drive Separate Card');
+
+    // Configure both providers as previously synced to baseData, with Drive autoSync enabled
+    saveGistConfig(
+      {
+        token: 'ghp_demo',
+        gistId: 'gist-dual',
+        lastSyncedHash: computeAppDataContentHash(baseData),
+      },
+      storage,
+    );
+    saveGoogleDriveConfig(
+      {
+        ...createEmptyGoogleDriveConfig(),
+        fileId: 'drive-dual',
+        autoSync: true,
+        lastSyncedHash: computeAppDataContentHash(driveRemoteData),
+      },
+      storage,
+    );
+
+    // 1. Pull from Gist succeeds and persists Gist lastSyncedHash
+    const gistPullFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      createJsonResponse({
+        id: 'gist-dual',
+        files: {
+          [GIST_DATA_FILENAME]: {
+            content: serializeAppDataForBackup(gistRemoteData),
+          },
+        },
+      }),
+    );
+
+    const gistPull = await pullFromGist(loadGistConfig(storage), baseData, {
+      fetchImpl: gistPullFetch,
+      storage,
+      now: '2026-12-12T12:05:00.000Z',
+    });
+    expect(gistPull.status).toBe('pulled');
+    expect(loadGistConfig(storage).lastSyncedHash).toBe(computeAppDataContentHash(gistRemoteData));
+
+    // 2. Cross-provider guard disables Drive autoSync and clears Drive baseline
+    const guardRes = applyCrossProviderPullGuard('gist', storage);
+    expect(guardRes.disabledDriveAutoSync).toBe(true);
+    expect(loadGoogleDriveConfig(storage).autoSync).toBe(false);
+    expect(loadGoogleDriveConfig(storage).lastSyncedHash).toBeUndefined();
+
+    // 3. Subsequent manual push of Gist data to Google Drive MUST conflict (uninitialized-divergence) instead of silently clobbering Drive
+    const driveCheckFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(driveRemoteData), { status: 200 }));
+    const drivePush = await pushToGoogleDrive(
+      'ya29.demo_token',
+      loadGoogleDriveConfig(storage),
+      gistRemoteData,
+      { fetchImpl: driveCheckFetch, storage },
+    );
+    expect(drivePush.status).toBe('conflict');
+    if (drivePush.status === 'conflict') {
+      expect(drivePush.conflict.reason).toBe('uninitialized-divergence');
+    }
+    expect(driveCheckFetch).toHaveBeenCalledTimes(1);
+
+    // 4. Conversely, pulling from Drive clears Gist lastSyncedHash so Gist push won't silently overwrite Gist
+    applyCrossProviderPullGuard('gdrive', storage);
+    expect(loadGistConfig(storage).lastSyncedHash).toBeUndefined();
+
+    // 5. Mid-flight local change during Gist pull triggers local-changed-during-pull conflict without updating baseline
+    saveGistConfig(
+      {
+        token: 'ghp_demo',
+        gistId: 'gist-dual',
+        lastSyncedHash: computeAppDataContentHash(baseData),
+      },
+      storage,
+    );
+    let liveLocal = baseData;
+    const midFlightFetch = vi.fn<typeof fetch>().mockImplementation(async () => {
+      liveLocal = driveRemoteData;
+      return createJsonResponse({
+        id: 'gist-dual',
+        files: {
+          [GIST_DATA_FILENAME]: {
+            content: serializeAppDataForBackup(gistRemoteData),
+          },
+        },
+      });
+    });
+
+    const midFlightPull = await pullFromGist(loadGistConfig(storage), baseData, {
+      fetchImpl: midFlightFetch,
+      storage,
+      getLatestLocalData: () => liveLocal,
+    });
+    expect(midFlightPull.status).toBe('conflict');
+    if (midFlightPull.status === 'conflict') {
+      expect(midFlightPull.conflict.reason).toBe('local-changed-during-pull');
+    }
+    expect(loadGistConfig(storage).lastSyncedHash).toBe(computeAppDataContentHash(baseData));
   });
 });

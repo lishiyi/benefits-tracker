@@ -29,6 +29,14 @@ function getConflictHeadline(conflict: SyncConflictEvaluation, providerLabel?: s
       return '检测到当前设备有更新的修改，已拦截拉取以防丢失本地数据。';
     case 'diverged-same-timestamp':
       return '本地与云端时间戳相同，但数据内容存在差异，请手动选择保留哪一端。';
+    case 'diverged-both-modified':
+      return `本地与${remoteName}相对上次同步基线均有修改，为避免覆盖任一端变更，请手动选择保留哪一端。`;
+    case 'empty-local-overwrite':
+      return `当前本地数据为空，而${remoteName}仍存有数据，已拦截空数据覆盖，请确认保留哪一端。`;
+    case 'uninitialized-divergence':
+      return `本地与${remoteName}均存在不同的非空数据且尚无共同同步基线，为避免静默覆盖，请手动选择保留哪一端。`;
+    case 'local-changed-during-pull':
+      return '云端拉取期间本地数据发生了新修改，已拦截自动覆盖，请手动确认保留哪一端。';
     case 'invalid-timestamp':
       return '无法比较两端时间戳，为避免误覆盖，请手动选择同步方向。';
     default:
@@ -165,7 +173,7 @@ export function SyncConflictModal({
           {/* Remote card */}
           <div
             className={`rounded-xl border p-3.5 ${
-              reason === 'remote-newer'
+              reason === 'remote-newer' || reason === 'empty-local-overwrite'
                 ? 'border-amber-300 bg-amber-50/40 dark:border-amber-800/70 dark:bg-amber-950/20'
                 : 'border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40'
             }`}
@@ -178,6 +186,11 @@ export function SyncConflictModal({
               {reason === 'remote-newer' && (
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/70 dark:text-amber-200">
                   较新
+                </span>
+              )}
+              {reason === 'empty-local-overwrite' && (
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/70 dark:text-amber-200">
+                  含云端数据
                 </span>
               )}
             </div>

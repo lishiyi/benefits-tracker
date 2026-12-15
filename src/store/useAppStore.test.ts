@@ -455,6 +455,28 @@ describe('appStoreReducer', () => {
     });
     expect(clearedNotes.data.benefits.find((b) => b.id === 'ben-manual-1')?.notes).toBeUndefined();
   });
+
+  it('preserves lastModified during passive startup APPLY_PRESET_SYNC while allowing manual preset sync to advance it', () => {
+    const state = createInitialState();
+    const originalLastModified = state.data.lastModified;
+    const syncedPayload = {
+      ...state.data,
+      lastModified: '2026-12-14T12:00:00.000Z',
+    };
+
+    const passiveResult = appStoreReducer(state, {
+      type: 'APPLY_PRESET_SYNC',
+      payload: syncedPayload,
+      preserveLastModified: true,
+    });
+    expect(passiveResult.data.lastModified).toBe(originalLastModified);
+
+    const manualResult = appStoreReducer(state, {
+      type: 'APPLY_PRESET_SYNC',
+      payload: syncedPayload,
+    });
+    expect(manualResult.data.lastModified).toBe('2026-12-14T12:00:00.000Z');
+  });
 });
 
 

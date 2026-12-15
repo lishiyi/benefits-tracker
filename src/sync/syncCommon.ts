@@ -18,7 +18,16 @@ export type SyncConflictReason =
   | 'remote-newer'
   | 'local-newer'
   | 'diverged-same-timestamp'
+  | 'diverged-both-modified'
+  | 'empty-local-overwrite'
+  | 'uninitialized-divergence'
+  | 'local-changed-during-pull'
   | 'invalid-timestamp';
+
+export interface EvaluateSyncConflictOptions {
+  /** Content hash recorded at the last completed sync baseline, if any. */
+  lastSyncedHash?: string;
+}
 
 export interface SyncSummaryComparison {
   localSummary: AppDataSummary;
@@ -30,9 +39,12 @@ export interface SyncSummaryComparison {
 export interface SyncConflictEvaluation extends SyncSummaryComparison {
   direction: SyncDirection;
   hasConflict: boolean;
-  /** True when both sides have identical timestamps and identical canonical content. */
+  /** True when both sides have identical canonical content (no transfer needed). */
   inSync: boolean;
   reason?: SyncConflictReason;
+  localHash: string;
+  remoteHash: string;
+  lastSyncedHash?: string;
 }
 
 export type RemotePayloadValidationResult =
@@ -46,6 +58,79 @@ export type RemotePayloadValidationResult =
       ok: false;
       error: string;
     };
+
+// --- Module-level Sync Runtime Mutex Lock (prevents concurrent auto/manual/cross-provider syncs) ---
+
+export type SyncOperationKind =
+  | 'gdrive-auto-push'
+  | 'gdrive-push'
+  | 'gdrive-pull'
+  | 'gist-create'
+  | 'gist-push'
+  | 'gist-pull';
+
+export const SYNC_BUSY_ERROR_MESSAGE = '当前已有云同步操作正在进行中，请稍候完成后再试。';
+
+let activeSyncOperation: SyncOperationKind | null = null;
+const syncLockListeners = new Set<(activeOperation: SyncOperationKind | null) => void>();
+
+function notifySyncLockListeners(): void {
+  for (const listener of syncLockListeners) {
+    listener(activeSyncOperation);
+  }
+}
+
+/** Returns whether any cloud sync network operation is currently in flight. */
+export function isSyncOperationInFlight(): boolean {
+  return activeSyncOperation !== null;
+}
+
+/** Returns the currently active cloud sync operation kind, or `null` when idle. */
+export function getActiveSyncOperation(): SyncOperationKind | null {
+  return activeSyncOperation;
+}
+
+/** Subscribes to module-level sync mutex state transitions. */
+export function subscribeSyncLock(
+  listener: (activeOperation: SyncOperationKind | null) => void,
+): () => void {
+  syncLockListeners.add(listener);
+  return () => {
+    syncLockListeners.delete(listener);
+  };
+}
+
+/**
+ * Attempts to acquire the global cloud sync mutex lock.
+ * Returns a one-shot release function on success, or `null` if another sync operation is in flight.
+ */
+export function acquireSyncLock(operation: SyncOperationKind): (() => void) | null {
+  if (activeSyncOperation !== null) {
+    return null;
+  }
+  activeSyncOperation = operation;
+  notifySyncLockListeners();
+
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    if (activeSyncOperation === operation) {
+      activeSyncOperation = null;
+      notifySyncLockListeners();
+    }
+  };
+}
+
+/** Resets the module-level sync lock (intended strictly for test teardown). */
+export function resetSyncLockForTesting(): void {
+  if (activeSyncOperation !== null) {
+    activeSyncOperation = null;
+    notifySyncLockListeners();
+  }
+}
 
 /** Safely resolves `window.localStorage` / `globalThis.localStorage` when available. */
 export function getDefaultStorage(): StorageLike | null {
@@ -70,17 +155,26 @@ export function isEmptyPortfolio(summary: AppDataSummary): boolean {
 }
 
 /**
- * Serializes canonical `AppData` excluding `lastModified` so content equality and digests
- * remain insensitive to key ordering, extra non-domain properties, or timestamp-only edits.
+ * Serializes canonical `AppData` excluding `lastModified` and normalizing passive date-derived
+ * voucher expiration (`active` vs `expired`) so content equality and digests remain insensitive
+ * to key ordering, extra non-domain properties, timestamp-only edits, or midnight auto-expiry
+ * transitions while preserving explicit `'used'` status and `expirationDate` edits.
  */
 export function serializeDataBodyWithoutTimestamp(data: AppData): string {
   const canonical = toCanonicalAppData(data);
+  const normalizedVouchers = canonical.vouchers.map((voucher) => ({
+    ...voucher,
+    // `'active'` vs `'expired'` is passively derived from `expirationDate` and current date;
+    // normalize both to `'active'` for sync hashing so passive startup expiry never causes drift.
+    status: voucher.status === 'used' ? 'used' : 'active',
+  }));
+
   return JSON.stringify({
     schemaVersion: canonical.schemaVersion,
     cards: canonical.cards,
     benefits: canonical.benefits,
     benefitRecords: canonical.benefitRecords,
-    vouchers: canonical.vouchers,
+    vouchers: normalizedVouchers,
   });
 }
 
@@ -129,6 +223,26 @@ export function buildSyncSummaryComparison(
   };
 }
 
+/** Builds a conflict evaluation when local state mutated while a manual pull was in flight. */
+export function buildLocalChangedDuringPullConflict(
+  localData: AppData,
+  remoteData: AppData,
+  lastSyncedHash?: string,
+): SyncConflictEvaluation {
+  const comparison = buildSyncSummaryComparison(localData, remoteData);
+  const baselineHash = lastSyncedHash?.trim() || undefined;
+  return {
+    direction: 'pull',
+    hasConflict: true,
+    inSync: false,
+    reason: 'local-changed-during-pull',
+    localHash: computeAppDataContentHash(localData),
+    remoteHash: computeAppDataContentHash(remoteData),
+    ...(baselineHash ? { lastSyncedHash: baselineHash } : {}),
+    ...comparison,
+  };
+}
+
 /**
  * Strictly validates a downloaded remote JSON payload using `validateAppDataBackup`.
  * Rejects any malformed JSON or schema violation before data can enter local state.
@@ -153,79 +267,163 @@ export function validateRemoteSyncPayload(
 }
 
 /**
- * Pure conflict detection engine comparing local and remote `lastModified` timestamps
- * and canonical payloads before executing a Push or Pull.
+ * Pure 3-way conflict detection engine comparing local, remote, and optional `lastSyncedHash`
+ * baseline before executing a Push or Pull:
  *
- * - On `push`: flags conflict if remote is strictly newer, timestamps match but content differs,
- *   or either timestamp is unparseable.
- * - On `pull`: flags conflict if local is strictly newer, timestamps match but content differs,
- *   or either timestamp is unparseable.
+ * 1. Invalid timestamps on either side always flag `'invalid-timestamp'`.
+ * 2. Identical canonical content hashes short-circuit as `inSync: true` (no transfer needed).
+ * 3. Empty-portfolio write guard: pushing an empty local portfolio over non-empty remote data
+ *    ALWAYS flags `'empty-local-overwrite'` (requires explicit user confirmation).
+ * 4. 3-way baseline check when `lastSyncedHash` is available:
+ *    - Only local changed (`remoteHash === lastSyncedHash`) -> safe on `push`; conflict on `pull`.
+ *    - Only remote changed (`localHash === lastSyncedHash`) -> safe on `pull`; conflict on `push`.
+ *    - Both changed relative to baseline -> ALWAYS `'diverged-both-modified'` regardless of timestamps.
+ * 5. Fallback when `lastSyncedHash` is absent (first bind / legacy config / post-reset):
+ *    - Equal timestamps with different content -> `'diverged-same-timestamp'`.
+ *    - Unfavorable timestamp direction -> `'remote-newer'` (push) or `'local-newer'` (pull).
+ *    - Both sides non-empty with differing content -> `'uninitialized-divergence'` (never silently overwrite).
  */
 export function evaluateSyncConflict(
   direction: SyncDirection,
   localData: AppData,
   remoteData: AppData,
+  options?: EvaluateSyncConflictOptions,
 ): SyncConflictEvaluation {
   const comparison = buildSyncSummaryComparison(localData, remoteData);
+  const localBody = serializeDataBodyWithoutTimestamp(localData);
+  const remoteBody = serializeDataBodyWithoutTimestamp(remoteData);
+  const localHash = computeAppDataContentHash(localData);
+  const remoteHash = computeAppDataContentHash(remoteData);
+  const baselineHash = options?.lastSyncedHash?.trim() || undefined;
+  const baseFields = {
+    direction,
+    localHash,
+    remoteHash,
+    ...(baselineHash ? { lastSyncedHash: baselineHash } : {}),
+    ...comparison,
+  };
 
   const localMs = Date.parse(localData.lastModified);
   const remoteMs = Date.parse(remoteData.lastModified);
 
   if (Number.isNaN(localMs) || Number.isNaN(remoteMs)) {
     return {
-      direction,
+      ...baseFields,
       hasConflict: true,
       inSync: false,
       reason: 'invalid-timestamp',
-      ...comparison,
     };
   }
 
-  const sameBody =
-    serializeDataBodyWithoutTimestamp(localData) === serializeDataBodyWithoutTimestamp(remoteData);
+  // Identical canonical content (independent of timestamps and passive voucher expiry): in sync.
+  if (localHash === remoteHash && localBody === remoteBody) {
+    return {
+      ...baseFields,
+      hasConflict: false,
+      inSync: true,
+    };
+  }
 
-  if (localMs === remoteMs) {
-    if (sameBody) {
+  // Empty-portfolio write guard: never allow silent overwrite of non-empty cloud data with empty local data.
+  if (direction === 'push' && comparison.isLocalEmpty && !comparison.isRemoteEmpty) {
+    return {
+      ...baseFields,
+      hasConflict: true,
+      inSync: false,
+      reason: 'empty-local-overwrite',
+    };
+  }
+
+  // 3-way hash baseline comparison (eliminates multi-device clock skew and last-writer-wins silent clobbering).
+  if (baselineHash) {
+    const localChanged = localHash !== baselineHash;
+    const remoteChanged = remoteHash !== baselineHash;
+
+    if (localChanged && remoteChanged) {
       return {
-        direction,
-        hasConflict: false,
-        inSync: true,
-        ...comparison,
+        ...baseFields,
+        hasConflict: true,
+        inSync: false,
+        reason: 'diverged-both-modified',
       };
     }
+
+    if (localChanged && !remoteChanged) {
+      // Only local modified since last sync.
+      if (direction === 'push') {
+        return {
+          ...baseFields,
+          hasConflict: false,
+          inSync: false,
+        };
+      }
+      return {
+        ...baseFields,
+        hasConflict: true,
+        inSync: false,
+        reason: 'local-newer',
+      };
+    }
+
+    if (!localChanged && remoteChanged) {
+      // Only remote modified since last sync.
+      if (direction === 'pull') {
+        return {
+          ...baseFields,
+          hasConflict: false,
+          inSync: false,
+        };
+      }
+      return {
+        ...baseFields,
+        hasConflict: true,
+        inSync: false,
+        reason: 'remote-newer',
+      };
+    }
+  }
+
+  // Fallback without a sync baseline (first bind, legacy config, or post-reset/cross-provider switch).
+  if (localMs === remoteMs) {
     return {
-      direction,
+      ...baseFields,
       hasConflict: true,
       inSync: false,
       reason: 'diverged-same-timestamp',
-      ...comparison,
     };
   }
 
   if (direction === 'push' && remoteMs > localMs) {
     return {
-      direction,
+      ...baseFields,
       hasConflict: true,
       inSync: false,
       reason: 'remote-newer',
-      ...comparison,
     };
   }
 
   if (direction === 'pull' && localMs > remoteMs) {
     return {
-      direction,
+      ...baseFields,
       hasConflict: true,
       inSync: false,
       reason: 'local-newer',
-      ...comparison,
+    };
+  }
+
+  // Without a common baseline, never silently overwrite when both sides have distinct non-empty data.
+  if (!comparison.isLocalEmpty && !comparison.isRemoteEmpty) {
+    return {
+      ...baseFields,
+      hasConflict: true,
+      inSync: false,
+      reason: 'uninitialized-divergence',
     };
   }
 
   return {
-    direction,
+    ...baseFields,
     hasConflict: false,
     inSync: false,
-    ...comparison,
   };
 }

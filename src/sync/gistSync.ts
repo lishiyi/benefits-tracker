@@ -7,7 +7,11 @@ import {
 import type { StorageLike } from '../storage/localStore';
 import type { AppData } from '../types/models';
 import {
+  SYNC_BUSY_ERROR_MESSAGE,
   SYNC_DATA_FILENAME,
+  acquireSyncLock,
+  buildLocalChangedDuringPullConflict,
+  computeAppDataContentHash,
   evaluateSyncConflict,
   getDefaultStorage,
   validateRemoteSyncPayload,
@@ -35,6 +39,7 @@ export interface GistSyncConfig {
   gistId: string;
   lastSyncedAt?: string;
   lastSyncedDirection?: SyncActionDirection;
+  lastSyncedHash?: string;
 }
 
 export interface RemoteGistFetchSuccess {
@@ -46,6 +51,7 @@ export interface RemoteGistFetchSuccess {
   gistUpdatedAt?: string;
   data: AppData;
   summary: AppDataSummary;
+  contentHash: string;
 }
 
 export interface RemoteGistEmptyFile {
@@ -73,11 +79,13 @@ export type CreateGistResult =
       gistId: string;
       htmlUrl?: string;
       syncedAt: string;
+      contentHash: string;
     }
   | {
       ok: false;
       error: string;
       statusCode?: number;
+      busy?: boolean;
     };
 
 export type PullFromGistResult =
@@ -85,6 +93,7 @@ export type PullFromGistResult =
       status: 'pulled' | 'in-sync';
       data: AppData;
       summary: AppDataSummary;
+      contentHash: string;
       syncedAt: string;
       htmlUrl?: string;
     }
@@ -98,6 +107,7 @@ export type PullFromGistResult =
       status: 'error';
       error: string;
       statusCode?: number;
+      busy?: boolean;
     };
 
 export type PushToGistResult =
@@ -105,6 +115,7 @@ export type PushToGistResult =
       status: 'pushed' | 'in-sync';
       data: AppData;
       summary: AppDataSummary;
+      contentHash: string;
       syncedAt: string;
       htmlUrl?: string;
     }
@@ -118,11 +129,19 @@ export type PushToGistResult =
       status: 'error';
       error: string;
       statusCode?: number;
+      busy?: boolean;
     };
 
 export interface GistFetchOptions {
   fetchImpl?: typeof fetch;
   now?: string;
+  storage?: StorageLike | null;
+}
+
+export interface GistSyncOptions extends GistFetchOptions {
+  force?: boolean;
+  /** Optional live local-data reader used to detect mid-flight local edits during pull. */
+  getLatestLocalData?: () => AppData;
 }
 
 export function loadGistConfig(storage: StorageLike | null = getDefaultStorage()): GistSyncConfig {
@@ -138,6 +157,7 @@ export function loadGistConfig(storage: StorageLike | null = getDefaultStorage()
       return empty;
     }
     const obj = parsed as Record<string, unknown>;
+    const rawHash = typeof obj.lastSyncedHash === 'string' ? obj.lastSyncedHash.trim() : '';
     return {
       token: typeof obj.token === 'string' ? obj.token : '',
       gistId: typeof obj.gistId === 'string' ? obj.gistId : '',
@@ -148,6 +168,7 @@ export function loadGistConfig(storage: StorageLike | null = getDefaultStorage()
         obj.lastSyncedDirection === 'create'
           ? obj.lastSyncedDirection
           : undefined,
+      ...(rawHash ? { lastSyncedHash: rawHash } : {}),
     };
   } catch {
     return empty;
@@ -162,17 +183,92 @@ export function saveGistConfig(
     return false;
   }
   try {
+    const trimmedHash = config.lastSyncedHash?.trim();
     const sanitized: GistSyncConfig = {
       token: config.token.trim(),
       gistId: config.gistId.trim(),
       ...(config.lastSyncedAt ? { lastSyncedAt: config.lastSyncedAt } : {}),
       ...(config.lastSyncedDirection ? { lastSyncedDirection: config.lastSyncedDirection } : {}),
+      ...(trimmedHash ? { lastSyncedHash: trimmedHash } : {}),
     };
     storage.setItem(GIST_CONFIG_STORAGE_KEY, JSON.stringify(sanitized));
     return true;
   } catch {
     return false;
   }
+}
+
+function hasStoredGistConfig(storage: StorageLike | null): boolean {
+  if (!storage) {
+    return false;
+  }
+  try {
+    return storage.getItem(GIST_CONFIG_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Reads the latest stored Gist config before applying a minimal patch. */
+export function patchGistConfig(
+  patch: Partial<GistSyncConfig>,
+  storage: StorageLike | null = getDefaultStorage(),
+): GistSyncConfig {
+  const latest = loadGistConfig(storage);
+  const next: GistSyncConfig = {
+    ...latest,
+    ...patch,
+  };
+  saveGistConfig(next, storage);
+  return next;
+}
+
+/** Clears `lastSyncedHash` from stored Gist config without touching credentials or creating an empty record. */
+export function clearGistSyncBaseline(storage: StorageLike | null = getDefaultStorage()): void {
+  if (!hasStoredGistConfig(storage)) {
+    return;
+  }
+  const latest = loadGistConfig(storage);
+  if (latest.lastSyncedHash !== undefined) {
+    saveGistConfig({ ...latest, lastSyncedHash: undefined }, storage);
+  }
+}
+
+function resolveGistBaselineHash(
+  fallbackConfig: { lastSyncedHash?: string },
+  storage: StorageLike | null,
+): string | undefined {
+  if (hasStoredGistConfig(storage)) {
+    return loadGistConfig(storage).lastSyncedHash?.trim() || undefined;
+  }
+  return fallbackConfig.lastSyncedHash?.trim() || undefined;
+}
+
+function persistGistSyncMetadata(
+  fallbackConfig: Pick<GistSyncConfig, 'token' | 'gistId'>,
+  patch: Pick<GistSyncConfig, 'lastSyncedAt' | 'lastSyncedDirection' | 'lastSyncedHash'> & {
+    gistId?: string;
+  },
+  storage: StorageLike | null,
+  explicitStorageProvided: boolean,
+): void {
+  if (!storage) {
+    return;
+  }
+  const stored = hasStoredGistConfig(storage);
+  if (!stored && !explicitStorageProvided) {
+    return;
+  }
+  const latest = stored ? loadGistConfig(storage) : null;
+  const next: GistSyncConfig = {
+    token: latest?.token || fallbackConfig.token,
+    gistId: patch.gistId ?? (latest?.gistId || fallbackConfig.gistId),
+    ...(latest?.lastSyncedAt ? { lastSyncedAt: latest.lastSyncedAt } : {}),
+    ...(latest?.lastSyncedDirection ? { lastSyncedDirection: latest.lastSyncedDirection } : {}),
+    ...(latest?.lastSyncedHash ? { lastSyncedHash: latest.lastSyncedHash } : {}),
+    ...patch,
+  };
+  saveGistConfig(next, storage);
 }
 
 export function clearGistConfig(storage: StorageLike | null = getDefaultStorage()): boolean {
@@ -249,10 +345,18 @@ export async function createPrivateGist(
     return { ok: false, error: '请先填写 GitHub Personal Access Token。' };
   }
 
-  const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
-  const syncedAt = options?.now ?? new Date().toISOString();
+  const releaseLock = acquireSyncLock('gist-create');
+  if (!releaseLock) {
+    return { ok: false, busy: true, error: SYNC_BUSY_ERROR_MESSAGE };
+  }
 
   try {
+    const fetchImpl = options?.fetchImpl ?? globalThis.fetch;
+    const syncedAt = options?.now ?? new Date().toISOString();
+    const canonicalLocal = toCanonicalAppData(localData);
+    const contentHash = computeAppDataContentHash(canonicalLocal);
+    const storage = options?.storage === undefined ? getDefaultStorage() : options.storage;
+
     const response = await fetchImpl(`${GITHUB_API_BASE}/gists`, {
       method: 'POST',
       headers: buildGithubHeaders(trimmedToken, true),
@@ -261,7 +365,7 @@ export async function createPrivateGist(
         public: false,
         files: {
           [GIST_DATA_FILENAME]: {
-            content: serializeAppDataForBackup(localData),
+            content: serializeAppDataForBackup(canonicalLocal),
           },
         },
       }),
@@ -281,17 +385,32 @@ export async function createPrivateGist(
       return { ok: false, error: 'GitHub 未返回新创建的 Gist ID。' };
     }
 
+    persistGistSyncMetadata(
+      { token: trimmedToken, gistId: payload.id },
+      {
+        gistId: payload.id,
+        lastSyncedAt: syncedAt,
+        lastSyncedDirection: 'create',
+        lastSyncedHash: contentHash,
+      },
+      storage,
+      options?.storage !== undefined,
+    );
+
     return {
       ok: true,
       gistId: payload.id,
       htmlUrl: payload.html_url,
       syncedAt,
+      contentHash,
     };
   } catch (err) {
     return {
       ok: false,
       error: `网络请求失败：${err instanceof Error ? err.message : String(err)}`,
     };
+  } finally {
+    releaseLock();
   }
 }
 
@@ -377,6 +496,7 @@ export async function fetchRemoteGistData(
       gistUpdatedAt: payload.updated_at,
       data: validation.data,
       summary: validation.summary,
+      contentHash: validation.contentHash,
     };
   } catch (err) {
     return {
@@ -452,102 +572,184 @@ export async function updateRemoteGistData(
 
 /**
  * Safe Pull workflow:
- * 1. Downloads and validates `cardperk-data.json` from Gist.
- * 2. Compares local vs remote `lastModified` via `evaluateSyncConflict('pull', ...)`.
- * 3. Returns `status: 'conflict'` (without overwriting) when local is newer or diverged, unless `force: true`.
+ * 1. Acquires the module-level sync mutex lock so auto/manual operations never overlap.
+ * 2. Downloads and validates `cardperk-data.json` from Gist.
+ * 3. Detects mid-flight local edits and runs 3-way `evaluateSyncConflict('pull', ...)`.
+ * 4. Persists `lastSyncedHash` on success and returns `status: 'conflict'` when conflicted, unless `force: true`.
  */
 export async function pullFromGist(
-  config: Pick<GistSyncConfig, 'token' | 'gistId'>,
+  config: Pick<GistSyncConfig, 'token' | 'gistId'> & { lastSyncedHash?: string },
   localData: AppData,
-  options?: GistFetchOptions & { force?: boolean },
+  options?: GistSyncOptions,
 ): Promise<PullFromGistResult> {
-  const syncedAt = options?.now ?? new Date().toISOString();
-  const remote = await fetchRemoteGistData(config.token, config.gistId, options);
-
-  if (!remote.ok) {
-    return { status: 'error', error: remote.error, statusCode: remote.statusCode };
-  }
-  if (!remote.hasDataFile) {
-    return {
-      status: 'error',
-      error: `该 Gist 中尚未包含 ${GIST_DATA_FILENAME}，请先从本地推送一次数据。`,
-    };
+  const releaseLock = acquireSyncLock('gist-pull');
+  if (!releaseLock) {
+    return { status: 'error', busy: true, error: SYNC_BUSY_ERROR_MESSAGE };
   }
 
-  const conflict = evaluateSyncConflict('pull', localData, remote.data);
-  if (conflict.hasConflict && !options?.force) {
+  try {
+    const syncedAt = options?.now ?? new Date().toISOString();
+    const storage = options?.storage === undefined ? getDefaultStorage() : options.storage;
+    const initialLocalHash = computeAppDataContentHash(localData);
+
+    const remote = await fetchRemoteGistData(config.token, config.gistId, options);
+
+    if (!remote.ok) {
+      return { status: 'error', error: remote.error, statusCode: remote.statusCode };
+    }
+    if (!remote.hasDataFile) {
+      return {
+        status: 'error',
+        error: `该 Gist 中尚未包含 ${GIST_DATA_FILENAME}，请先从本地推送一次数据。`,
+      };
+    }
+
+    const baselineHash = resolveGistBaselineHash(config, storage);
+    const latestLocalData = options?.getLatestLocalData ? options.getLatestLocalData() : localData;
+    const latestLocalHash = computeAppDataContentHash(latestLocalData);
+
+    if (
+      !options?.force &&
+      latestLocalHash !== initialLocalHash &&
+      latestLocalHash !== remote.contentHash
+    ) {
+      return {
+        status: 'conflict',
+        conflict: buildLocalChangedDuringPullConflict(latestLocalData, remote.data, baselineHash),
+        remoteData: remote.data,
+        htmlUrl: remote.htmlUrl,
+      };
+    }
+
+    const conflict = evaluateSyncConflict('pull', latestLocalData, remote.data, {
+      lastSyncedHash: baselineHash,
+    });
+    if (conflict.hasConflict && !options?.force) {
+      return {
+        status: 'conflict',
+        conflict,
+        remoteData: remote.data,
+        htmlUrl: remote.htmlUrl,
+      };
+    }
+
+    persistGistSyncMetadata(
+      config,
+      {
+        lastSyncedAt: syncedAt,
+        lastSyncedDirection: 'pull',
+        lastSyncedHash: remote.contentHash,
+      },
+      storage,
+      options?.storage !== undefined,
+    );
+
     return {
-      status: 'conflict',
-      conflict,
-      remoteData: remote.data,
+      status: conflict.inSync ? 'in-sync' : 'pulled',
+      data: remote.data,
+      summary: remote.summary,
+      contentHash: remote.contentHash,
+      syncedAt,
       htmlUrl: remote.htmlUrl,
     };
+  } finally {
+    releaseLock();
   }
-
-  return {
-    status: conflict.inSync ? 'in-sync' : 'pulled',
-    data: remote.data,
-    summary: remote.summary,
-    syncedAt,
-    htmlUrl: remote.htmlUrl,
-  };
 }
 
 /**
  * Safe Push workflow:
- * 1. Unless `force: true`, fetches remote `cardperk-data.json` first and checks `evaluateSyncConflict('push', ...)`.
- * 2. Returns `status: 'conflict'` (without issuing PATCH) when remote is newer or diverged.
- * 3. Uploads canonical, credential-free JSON when safe or forced.
+ * 1. Acquires the module-level sync mutex lock so auto/manual operations never overlap.
+ * 2. Unless `force: true`, fetches remote `cardperk-data.json` first and checks 3-way `evaluateSyncConflict('push', ...)`.
+ * 3. Returns `status: 'conflict'` (without issuing PATCH) when conflicted or empty-local-overwrite.
+ * 4. Uploads canonical, credential-free JSON and persists `lastSyncedHash` when safe or forced.
  */
 export async function pushToGist(
-  config: Pick<GistSyncConfig, 'token' | 'gistId'>,
+  config: Pick<GistSyncConfig, 'token' | 'gistId'> & { lastSyncedHash?: string },
   localData: AppData,
-  options?: GistFetchOptions & { force?: boolean },
+  options?: GistSyncOptions,
 ): Promise<PushToGistResult> {
-  const syncedAt = options?.now ?? new Date().toISOString();
-  const canonicalLocal = toCanonicalAppData(localData);
-  const localSummary = summarizeAppData(canonicalLocal);
-
-  if (!options?.force) {
-    const remote = await fetchRemoteGistData(config.token, config.gistId, options);
-    if (!remote.ok) {
-      return { status: 'error', error: remote.error, statusCode: remote.statusCode };
-    }
-    if (remote.hasDataFile) {
-      const conflict = evaluateSyncConflict('push', canonicalLocal, remote.data);
-      if (conflict.hasConflict) {
-        return {
-          status: 'conflict',
-          conflict,
-          remoteData: remote.data,
-          htmlUrl: remote.htmlUrl,
-        };
-      }
-      if (conflict.inSync) {
-        return {
-          status: 'in-sync',
-          data: canonicalLocal,
-          summary: localSummary,
-          syncedAt,
-          htmlUrl: remote.htmlUrl,
-        };
-      }
-    }
+  const releaseLock = acquireSyncLock('gist-push');
+  if (!releaseLock) {
+    return { status: 'error', busy: true, error: SYNC_BUSY_ERROR_MESSAGE };
   }
 
-  const patched = await updateRemoteGistData(config.token, config.gistId, canonicalLocal, {
-    fetchImpl: options?.fetchImpl,
-    now: syncedAt,
-  });
-  if (!patched.ok) {
-    return { status: 'error', error: patched.error, statusCode: patched.statusCode };
-  }
+  try {
+    const syncedAt = options?.now ?? new Date().toISOString();
+    const storage = options?.storage === undefined ? getDefaultStorage() : options.storage;
+    const canonicalLocal = toCanonicalAppData(localData);
+    const localSummary = summarizeAppData(canonicalLocal);
+    const localHash = computeAppDataContentHash(canonicalLocal);
 
-  return {
-    status: 'pushed',
-    data: canonicalLocal,
-    summary: localSummary,
-    syncedAt: patched.syncedAt,
-    htmlUrl: patched.htmlUrl,
-  };
+    if (!options?.force) {
+      const remote = await fetchRemoteGistData(config.token, config.gistId, options);
+      if (!remote.ok) {
+        return { status: 'error', error: remote.error, statusCode: remote.statusCode };
+      }
+      if (remote.hasDataFile) {
+        const baselineHash = resolveGistBaselineHash(config, storage);
+        const conflict = evaluateSyncConflict('push', canonicalLocal, remote.data, {
+          lastSyncedHash: baselineHash,
+        });
+        if (conflict.hasConflict) {
+          return {
+            status: 'conflict',
+            conflict,
+            remoteData: remote.data,
+            htmlUrl: remote.htmlUrl,
+          };
+        }
+        if (conflict.inSync) {
+          persistGistSyncMetadata(
+            config,
+            {
+              lastSyncedAt: syncedAt,
+              lastSyncedDirection: 'push',
+              lastSyncedHash: localHash,
+            },
+            storage,
+            options?.storage !== undefined,
+          );
+          return {
+            status: 'in-sync',
+            data: canonicalLocal,
+            summary: localSummary,
+            contentHash: localHash,
+            syncedAt,
+            htmlUrl: remote.htmlUrl,
+          };
+        }
+      }
+    }
+
+    const patched = await updateRemoteGistData(config.token, config.gistId, canonicalLocal, {
+      fetchImpl: options?.fetchImpl,
+      now: syncedAt,
+    });
+    if (!patched.ok) {
+      return { status: 'error', error: patched.error, statusCode: patched.statusCode };
+    }
+
+    persistGistSyncMetadata(
+      config,
+      {
+        lastSyncedAt: patched.syncedAt,
+        lastSyncedDirection: 'push',
+        lastSyncedHash: localHash,
+      },
+      storage,
+      options?.storage !== undefined,
+    );
+
+    return {
+      status: 'pushed',
+      data: canonicalLocal,
+      summary: localSummary,
+      contentHash: localHash,
+      syncedAt: patched.syncedAt,
+      htmlUrl: patched.htmlUrl,
+    };
+  } finally {
+    releaseLock();
+  }
 }

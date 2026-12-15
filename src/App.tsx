@@ -15,19 +15,16 @@ import {
 } from './pwa/registerSw';
 import { AppStoreProvider, useAppStore } from './store/useAppStore';
 import {
-  getGoogleAccessToken,
+  DEFAULT_GOOGLE_AUTO_SYNC_DEBOUNCE_MS,
+  createGoogleAutoSyncController,
   getGoogleDriveRuntimeSnapshot,
-  loadGoogleDriveConfig,
-  pushToGoogleDrive,
-  setGoogleAutoSyncState,
   subscribeGoogleDriveRuntime,
+  type GoogleAutoSyncController,
   type GoogleDriveRuntimeSnapshot,
 } from './sync/googleDriveSync';
-import { computeAppDataContentHash } from './sync/syncCommon';
 import { CURRENT_SCHEMA_VERSION } from './types/models';
 
 const THEME_STORAGE_KEY = 'cardperk:theme';
-const GOOGLE_DRIVE_AUTO_SYNC_DEBOUNCE_MS = 2500;
 
 function loadInitialDarkMode(): boolean {
   try {
@@ -57,9 +54,10 @@ function CardPerkWorkspace() {
 
   const latestDataRef = useRef(data);
   latestDataRef.current = data;
+  const isReadOnlyRef = useRef(isReadOnly);
+  isReadOnlyRef.current = isReadOnly;
   const isInitialDataMountRef = useRef(true);
-  const autoSyncInFlightRef = useRef(false);
-  const pausedForHashRef = useRef<string | null>(null);
+  const autoSyncControllerRef = useRef<GoogleAutoSyncController | null>(null);
 
   useEffect(() => {
     return subscribeAppUpdateState(setUpdateState);
@@ -68,10 +66,20 @@ function CardPerkWorkspace() {
   useEffect(() => {
     return subscribeGoogleDriveRuntime((snapshot) => {
       setGdriveRuntime(snapshot);
-      if (snapshot.autoSyncState.status === 'idle') {
-        pausedForHashRef.current = null;
-      }
     });
+  }, []);
+
+  useEffect(() => {
+    const controller = createGoogleAutoSyncController({
+      debounceMs: DEFAULT_GOOGLE_AUTO_SYNC_DEBOUNCE_MS,
+      getLatestData: () => latestDataRef.current,
+      isReadOnly: () => isReadOnlyRef.current,
+    });
+    autoSyncControllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      autoSyncControllerRef.current = null;
+    };
   }, []);
 
   // Optional debounced auto-upload to Google Drive AppData when enabled and holding a valid in-memory token.
@@ -81,115 +89,10 @@ function CardPerkWorkspace() {
       return;
     }
     if (isReadOnly) {
+      autoSyncControllerRef.current?.cancel();
       return;
     }
-
-    const config = loadGoogleDriveConfig();
-    if (!config.autoSync) {
-      return;
-    }
-
-    const pauseStatus = gdriveRuntime.autoSyncState.status;
-    if (pauseStatus === 'paused-conflict' || pauseStatus === 'paused-auth-expired') {
-      return;
-    }
-
-    const currentHash = computeAppDataContentHash(data);
-    if (config.lastSyncedHash && currentHash === config.lastSyncedHash) {
-      return;
-    }
-    if (pausedForHashRef.current === currentHash) {
-      return;
-    }
-
-    const initialToken = getGoogleAccessToken();
-    if (!initialToken) {
-      if (gdriveRuntime.connected) {
-        pausedForHashRef.current = currentHash;
-        setGoogleAutoSyncState({
-          status: 'paused-auth-expired',
-          message: 'Google 授权已过期，自动上传已停止，请前往「设置」重新连接。',
-          updatedAt: new Date().toISOString(),
-        });
-      }
-      return;
-    }
-
-    const timerId = window.setTimeout(() => {
-      const latestConfig = loadGoogleDriveConfig();
-      if (!latestConfig.autoSync || autoSyncInFlightRef.current) {
-        return;
-      }
-
-      const token = getGoogleAccessToken();
-      if (!token) {
-        pausedForHashRef.current = currentHash;
-        setGoogleAutoSyncState({
-          status: 'paused-auth-expired',
-          message: 'Google 授权已过期，自动上传已停止，请前往「设置」重新连接。',
-          updatedAt: new Date().toISOString(),
-        });
-        return;
-      }
-
-      autoSyncInFlightRef.current = true;
-      setGoogleAutoSyncState({
-        status: 'syncing',
-        message: '正在自动上传至 Google Drive...',
-      });
-
-      void pushToGoogleDrive(token, latestConfig, latestDataRef.current)
-        .then((result) => {
-          if (result.status === 'pushed' || result.status === 'in-sync') {
-            pausedForHashRef.current = null;
-            setGoogleAutoSyncState({
-              status: 'synced',
-              message:
-                result.status === 'in-sync'
-                  ? '本地与 Google Drive 已保持一致'
-                  : '已自动上传至 Google Drive',
-              updatedAt: result.syncedAt,
-            });
-            return;
-          }
-
-          if (result.status === 'conflict') {
-            pausedForHashRef.current = currentHash;
-            setGoogleAutoSyncState({
-              status: 'paused-conflict',
-              message: '检测到云端数据冲突，已暂停自动上传，请前往「设置」手动处理。',
-              updatedAt: new Date().toISOString(),
-            });
-            return;
-          }
-
-          if (result.status === 'auth-expired') {
-            pausedForHashRef.current = currentHash;
-            setGoogleAutoSyncState({
-              status: 'paused-auth-expired',
-              message: 'Google 授权已过期，自动上传已停止，请前往「设置」重新连接。',
-              updatedAt: new Date().toISOString(),
-            });
-            return;
-          }
-
-          if (result.status === 'error') {
-            pausedForHashRef.current = currentHash;
-            setGoogleAutoSyncState({
-              status: 'paused-error',
-              message: `自动上传未完成：${result.error}`,
-              updatedAt: new Date().toISOString(),
-            });
-          }
-        })
-        .finally(() => {
-          autoSyncInFlightRef.current = false;
-        });
-    }, GOOGLE_DRIVE_AUTO_SYNC_DEBOUNCE_MS);
-
-    return () => {
-      window.clearTimeout(timerId);
-    };
+    autoSyncControllerRef.current?.scheduleIfDirty();
   }, [
     data,
     isReadOnly,

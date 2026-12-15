@@ -47,9 +47,9 @@ import {
   clearGistConfig,
   createPrivateGist,
   loadGistConfig,
+  patchGistConfig,
   pullFromGist,
   pushToGist,
-  saveGistConfig,
   type GistSyncConfig,
 } from '../sync/gistSync';
 import {
@@ -60,22 +60,27 @@ import {
   getGoogleDriveRuntimeSnapshot,
   isGoogleTokenValid,
   loadGoogleDriveConfig,
+  patchGoogleDriveConfig,
   pullFromGoogleDrive,
   pushToGoogleDrive,
   requestGoogleAccessToken,
   resetGoogleAutoSyncState,
   resolveGoogleClientId,
   revokeGoogleAccessToken,
-  saveGoogleDriveConfig,
   subscribeGoogleDriveRuntime,
   type GoogleDriveRuntimeSnapshot,
   type GoogleDriveSyncConfig,
 } from '../sync/googleDriveSync';
 import {
+  buildLocalChangedDuringPullConflict,
   computeAppDataContentHash,
+  getActiveSyncOperation,
+  subscribeSyncLock,
   type SyncActionDirection,
   type SyncConflictEvaluation,
+  type SyncOperationKind,
 } from '../sync/syncCommon';
+import { applyCrossProviderPullGuard } from '../sync/syncCoordinator';
 import { CURRENT_SCHEMA_VERSION, type AppData } from '../types/models';
 import { formatTimestamp } from '../utils/formatters';
 import { BackupImportModal } from './BackupImportModal';
@@ -149,6 +154,8 @@ function getSyncDirectionLabel(
 export function SettingsView() {
   const { data, isDemoDataLoaded, replaceAppData, loadDemoData, clearAllData, syncPresetBenefits } =
     useAppStore();
+  const latestDataRef = useRef(data);
+  latestDataRef.current = data;
   const currentSummary = useMemo(() => summarizeAppData(data), [data]);
 
   // --- Cloud Sync provider state (strictly isolated from AppData) ---
@@ -158,6 +165,9 @@ export function SettingsView() {
   );
   const [gdriveRuntime, setGdriveRuntime] = useState<GoogleDriveRuntimeSnapshot>(() =>
     getGoogleDriveRuntimeSnapshot(),
+  );
+  const [activeSyncOp, setActiveSyncOp] = useState<SyncOperationKind | null>(() =>
+    getActiveSyncOperation(),
   );
   const [activeProvider, setActiveProvider] = useState<SyncProviderTab>(() =>
     getInitialSyncProvider(loadGistConfig(), loadGoogleDriveConfig()),
@@ -180,10 +190,19 @@ export function SettingsView() {
   const [syncBanner, setSyncBanner] = useState<StatusBanner | null>(null);
   const [pendingConflict, setPendingConflict] = useState<PendingConflictState | null>(null);
 
+  const isAnySyncLocked = activeSyncOp !== null;
+
   useEffect(() => {
     return subscribeGoogleDriveRuntime((snapshot) => {
       setGdriveRuntime(snapshot);
       setGdriveConfig(loadGoogleDriveConfig());
+      setGistConfig(loadGistConfig());
+    });
+  }, []);
+
+  useEffect(() => {
+    return subscribeSyncLock((op) => {
+      setActiveSyncOp(op);
     });
   }, []);
 
@@ -204,22 +223,20 @@ export function SettingsView() {
     return subscribeAppUpdateState(setUpdateState);
   }, []);
 
-  const persistGistConfig = (next: GistSyncConfig) => {
-    setGistConfig(next);
-    saveGistConfig(next);
-  };
-
   const handleTokenChange = (value: string) => {
-    const next: GistSyncConfig = { ...gistConfig, token: value };
-    setGistConfig(next);
-    saveGistConfig(next);
+    const saved = patchGistConfig({ token: value });
+    setGistConfig({ ...saved, token: value });
     if (syncBanner) setSyncBanner(null);
   };
 
   const handleGistIdChange = (value: string) => {
-    const next: GistSyncConfig = { ...gistConfig, gistId: value };
-    setGistConfig(next);
-    saveGistConfig(next);
+    const current = loadGistConfig();
+    const gistIdChanged = value.trim() !== current.gistId.trim();
+    const saved = patchGistConfig({
+      gistId: value,
+      ...(gistIdChanged ? { lastSyncedHash: undefined } : {}),
+    });
+    setGistConfig({ ...saved, gistId: value });
     if (syncBanner) setSyncBanner(null);
   };
 
@@ -230,13 +247,15 @@ export function SettingsView() {
   };
 
   const handleCreatePrivateGist = async () => {
-    if (!gistConfig.token.trim()) {
+    const latestGist = loadGistConfig();
+    const token = gistConfig.token.trim() || latestGist.token.trim();
+    if (!token) {
       setSyncBanner({ tone: 'error', message: '请先填写 GitHub Personal Access Token（仅需 gist 权限）。' });
       return;
     }
     setSyncBusy('create');
     setSyncBanner(null);
-    const result = await createPrivateGist(gistConfig.token, data);
+    const result = await createPrivateGist(token, latestDataRef.current);
     setSyncBusy(null);
 
     if (!result.ok) {
@@ -244,13 +263,14 @@ export function SettingsView() {
       return;
     }
 
-    const updatedConfig: GistSyncConfig = {
-      token: gistConfig.token.trim(),
+    const updatedConfig = patchGistConfig({
+      token,
       gistId: result.gistId,
       lastSyncedAt: result.syncedAt,
       lastSyncedDirection: 'create',
-    };
-    persistGistConfig(updatedConfig);
+      lastSyncedHash: result.contentHash,
+    });
+    setGistConfig(updatedConfig);
     setSyncBanner({
       tone: 'success',
       message: `已自动创建私有 Gist（${result.gistId}）并上传当前数据，已在本地保存 Gist ID。`,
@@ -258,9 +278,15 @@ export function SettingsView() {
   };
 
   const handlePull = async () => {
+    const latestGist = loadGistConfig();
+    const initialLocal = latestDataRef.current;
+    const initialLocalHash = computeAppDataContentHash(initialLocal);
+
     setSyncBusy('pull');
     setSyncBanner(null);
-    const result = await pullFromGist(gistConfig, data);
+    const result = await pullFromGist(latestGist, initialLocal, {
+      getLatestLocalData: () => latestDataRef.current,
+    });
     setSyncBusy(null);
 
     if (result.status === 'error') {
@@ -277,25 +303,49 @@ export function SettingsView() {
       return;
     }
 
+    if (result.status === 'in-sync') {
+      setGistConfig(loadGistConfig());
+      setSyncBanner({
+        tone: 'info',
+        message: '本地与云端数据已完全一致，无需更新。',
+      });
+      return;
+    }
+
+    // Final guard right before replacing local state: abort if local data changed during pull.
+    const currentLocal = latestDataRef.current;
+    const currentLocalHash = computeAppDataContentHash(currentLocal);
+    if (currentLocalHash !== initialLocalHash && currentLocalHash !== result.contentHash) {
+      setPendingConflict({
+        provider: 'gist',
+        conflict: buildLocalChangedDuringPullConflict(
+          currentLocal,
+          result.data,
+          latestGist.lastSyncedHash,
+        ),
+        remoteData: result.data,
+        htmlUrl: result.htmlUrl,
+      });
+      return;
+    }
+
+    const { disabledDriveAutoSync } = applyCrossProviderPullGuard('gist');
     replaceAppData(result.data);
-    persistGistConfig({
-      ...gistConfig,
-      lastSyncedAt: result.syncedAt,
-      lastSyncedDirection: 'pull',
-    });
+    setGistConfig(loadGistConfig());
+    setGdriveConfig(loadGoogleDriveConfig());
     setSyncBanner({
-      tone: result.status === 'in-sync' ? 'info' : 'success',
-      message:
-        result.status === 'in-sync'
-          ? '本地与云端数据已完全一致，无需更新。'
-          : `已从云端拉取最新数据（${result.summary.cardCount} 张卡、${result.summary.benefitCount} 条福利、${result.summary.voucherCount} 张卡券）。`,
+      tone: 'success',
+      message: disabledDriveAutoSync
+        ? `已从云端拉取最新数据（${result.summary.cardCount} 张卡、${result.summary.benefitCount} 条福利、${result.summary.voucherCount} 张卡券），并已自动关闭 Google Drive 自动上传以防互覆。`
+        : `已从云端拉取最新数据（${result.summary.cardCount} 张卡、${result.summary.benefitCount} 条福利、${result.summary.voucherCount} 张卡券）。`,
     });
   };
 
   const handlePush = async () => {
+    const latestGist = loadGistConfig();
     setSyncBusy('push');
     setSyncBanner(null);
-    const result = await pushToGist(gistConfig, data);
+    const result = await pushToGist(latestGist, latestDataRef.current);
     setSyncBusy(null);
 
     if (result.status === 'error') {
@@ -312,11 +362,7 @@ export function SettingsView() {
       return;
     }
 
-    persistGistConfig({
-      ...gistConfig,
-      lastSyncedAt: result.syncedAt,
-      lastSyncedDirection: 'push',
-    });
+    setGistConfig(loadGistConfig());
     setSyncBanner({
       tone: result.status === 'in-sync' ? 'info' : 'success',
       message:
@@ -329,21 +375,17 @@ export function SettingsView() {
   // --- Google Drive AppData Sync handlers ---
   const effectiveGoogleClientId = resolveGoogleClientId(gdriveConfig, envGoogleClientId);
 
-  const persistGdriveConfig = (next: GoogleDriveSyncConfig) => {
-    setGdriveConfig(next);
-    saveGoogleDriveConfig(next);
-  };
-
   const handleCustomClientIdChange = (value: string) => {
-    const next: GoogleDriveSyncConfig = { ...gdriveConfig, customClientId: value };
-    setGdriveConfig(next);
-    saveGoogleDriveConfig(next);
+    const saved = patchGoogleDriveConfig({ customClientId: value });
+    setGdriveConfig({ ...saved, customClientId: value });
     if (gdriveBanner) setGdriveBanner(null);
   };
 
   const handleToggleAutoSync = () => {
-    const nextAutoSync = !gdriveConfig.autoSync;
-    persistGdriveConfig({ ...gdriveConfig, autoSync: nextAutoSync });
+    const current = loadGoogleDriveConfig();
+    const nextAutoSync = !current.autoSync;
+    const saved = patchGoogleDriveConfig({ autoSync: nextAutoSync });
+    setGdriveConfig(saved);
     resetGoogleAutoSyncState();
     setGdriveBanner({
       tone: 'info',
@@ -401,9 +443,10 @@ export function SettingsView() {
       return;
     }
 
+    const latestConfig = loadGoogleDriveConfig();
     setGdriveBusy('push');
     setGdriveBanner(null);
-    const result = await pushToGoogleDrive(token, gdriveConfig, data);
+    const result = await pushToGoogleDrive(token, latestConfig, latestDataRef.current);
     setGdriveBusy(null);
 
     if (result.status === 'auth-expired' || result.status === 'error') {
@@ -443,9 +486,15 @@ export function SettingsView() {
       return;
     }
 
+    const latestConfig = loadGoogleDriveConfig();
+    const initialLocal = latestDataRef.current;
+    const initialLocalHash = computeAppDataContentHash(initialLocal);
+
     setGdriveBusy('pull');
     setGdriveBanner(null);
-    const result = await pullFromGoogleDrive(token, gdriveConfig, data);
+    const result = await pullFromGoogleDrive(token, latestConfig, initialLocal, {
+      getLatestLocalData: () => latestDataRef.current,
+    });
     setGdriveBusy(null);
 
     if (result.status === 'auth-expired' || result.status === 'error') {
@@ -463,14 +512,39 @@ export function SettingsView() {
       return;
     }
 
+    if (result.status === 'in-sync') {
+      resetGoogleAutoSyncState();
+      setGdriveBanner({
+        tone: 'info',
+        message: '本地与 Google Drive 云端数据已完全一致，无需更新。',
+      });
+      return;
+    }
+
+    // Final guard right before replacing local state: abort if local data changed during pull.
+    const currentLocal = latestDataRef.current;
+    const currentLocalHash = computeAppDataContentHash(currentLocal);
+    if (currentLocalHash !== initialLocalHash && currentLocalHash !== result.contentHash) {
+      setPendingConflict({
+        provider: 'gdrive',
+        conflict: buildLocalChangedDuringPullConflict(
+          currentLocal,
+          result.data,
+          latestConfig.lastSyncedHash,
+        ),
+        remoteData: result.data,
+        fileId: result.fileId,
+      });
+      return;
+    }
+
+    applyCrossProviderPullGuard('gdrive');
     replaceAppData(result.data);
+    setGistConfig(loadGistConfig());
     resetGoogleAutoSyncState();
     setGdriveBanner({
-      tone: result.status === 'in-sync' ? 'info' : 'success',
-      message:
-        result.status === 'in-sync'
-          ? '本地与 Google Drive 云端数据已完全一致，无需更新。'
-          : `已从 Google Drive 拉取最新数据（${result.summary.cardCount} 张卡、${result.summary.benefitCount} 条福利、${result.summary.voucherCount} 张卡券）。`,
+      tone: 'success',
+      message: `已从 Google Drive 拉取最新数据（${result.summary.cardCount} 张卡、${result.summary.benefitCount} 条福利、${result.summary.voucherCount} 张卡券）。`,
     });
   };
 
@@ -478,16 +552,19 @@ export function SettingsView() {
     if (!pendingConflict) return;
     const syncedAt = new Date().toISOString();
     const remoteSummary = summarizeAppData(pendingConflict.remoteData);
-    replaceAppData(pendingConflict.remoteData);
+    const remoteHash = computeAppDataContentHash(pendingConflict.remoteData);
 
     if (pendingConflict.provider === 'gdrive') {
-      persistGdriveConfig({
-        ...gdriveConfig,
+      applyCrossProviderPullGuard('gdrive');
+      replaceAppData(pendingConflict.remoteData);
+      const updatedDrive = patchGoogleDriveConfig({
         ...(pendingConflict.fileId ? { fileId: pendingConflict.fileId } : {}),
         lastSyncedAt: syncedAt,
         lastSyncedDirection: 'pull',
-        lastSyncedHash: computeAppDataContentHash(pendingConflict.remoteData),
+        lastSyncedHash: remoteHash,
       });
+      setGdriveConfig(updatedDrive);
+      setGistConfig(loadGistConfig());
       resetGoogleAutoSyncState();
       setPendingConflict(null);
       setGdriveBanner({
@@ -497,15 +574,21 @@ export function SettingsView() {
       return;
     }
 
-    persistGistConfig({
-      ...gistConfig,
+    const { disabledDriveAutoSync } = applyCrossProviderPullGuard('gist');
+    replaceAppData(pendingConflict.remoteData);
+    const updatedGist = patchGistConfig({
       lastSyncedAt: syncedAt,
       lastSyncedDirection: 'pull',
+      lastSyncedHash: remoteHash,
     });
+    setGistConfig(updatedGist);
+    setGdriveConfig(loadGoogleDriveConfig());
     setPendingConflict(null);
     setSyncBanner({
       tone: 'success',
-      message: `已使用云端数据覆盖本地（${remoteSummary.cardCount} 张卡、${remoteSummary.benefitCount} 条福利、${remoteSummary.voucherCount} 张卡券）。`,
+      message: disabledDriveAutoSync
+        ? `已使用云端数据覆盖本地（${remoteSummary.cardCount} 张卡、${remoteSummary.benefitCount} 条福利、${remoteSummary.voucherCount} 张卡券），并已自动关闭 Google Drive 自动上传以防互覆。`
+        : `已使用云端数据覆盖本地（${remoteSummary.cardCount} 张卡、${remoteSummary.benefitCount} 条福利、${remoteSummary.voucherCount} 张卡券）。`,
     });
   };
 
@@ -523,14 +606,15 @@ export function SettingsView() {
         return;
       }
 
+      const latestDrive = loadGoogleDriveConfig();
       setSyncBusy('resolve');
       const result = await pushToGoogleDrive(
         token,
         {
-          ...gdriveConfig,
+          ...latestDrive,
           ...(pendingConflict.fileId ? { fileId: pendingConflict.fileId } : {}),
         },
-        data,
+        latestDataRef.current,
         { force: true },
       );
       setSyncBusy(null);
@@ -551,8 +635,9 @@ export function SettingsView() {
       return;
     }
 
+    const latestGist = loadGistConfig();
     setSyncBusy('resolve');
-    const result = await pushToGist(gistConfig, data, { force: true });
+    const result = await pushToGist(latestGist, latestDataRef.current, { force: true });
     setSyncBusy(null);
 
     if (result.status === 'error') {
@@ -561,11 +646,7 @@ export function SettingsView() {
       return;
     }
     if (result.status === 'pushed' || result.status === 'in-sync') {
-      persistGistConfig({
-        ...gistConfig,
-        lastSyncedAt: result.syncedAt,
-        lastSyncedDirection: 'push',
-      });
+      setGistConfig(loadGistConfig());
       setPendingConflict(null);
       setSyncBanner({
         tone: 'success',
@@ -806,7 +887,7 @@ export function SettingsView() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={gdriveBusy !== null || syncBusy !== null}
+                    disabled={gdriveBusy !== null || syncBusy !== null || isAnySyncLocked}
                     onClick={() => void handleGooglePush()}
                     className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:flex-none sm:text-sm"
                   >
@@ -820,7 +901,7 @@ export function SettingsView() {
 
                   <button
                     type="button"
-                    disabled={gdriveBusy !== null || syncBusy !== null}
+                    disabled={gdriveBusy !== null || syncBusy !== null || isAnySyncLocked}
                     onClick={() => void handleGooglePull()}
                     className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 sm:flex-none sm:text-sm"
                   >
@@ -834,7 +915,7 @@ export function SettingsView() {
 
                   <button
                     type="button"
-                    disabled={gdriveBusy !== null || syncBusy !== null}
+                    disabled={gdriveBusy !== null || syncBusy !== null || isAnySyncLocked}
                     onClick={() => void handleGoogleDisconnect()}
                     className="inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 disabled:opacity-45 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 sm:ml-auto"
                   >
@@ -1073,7 +1154,7 @@ export function SettingsView() {
               {!trimmedGistId && (
                 <button
                   type="button"
-                  disabled={!hasToken || syncBusy !== null}
+                  disabled={!hasToken || syncBusy !== null || isAnySyncLocked}
                   onClick={handleCreatePrivateGist}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:text-sm"
                 >
@@ -1088,7 +1169,7 @@ export function SettingsView() {
 
               <button
                 type="button"
-                disabled={!hasToken || !trimmedGistId || syncBusy !== null}
+                disabled={!hasToken || !trimmedGistId || syncBusy !== null || isAnySyncLocked}
                 onClick={handlePull}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 sm:text-sm"
               >
@@ -1102,7 +1183,7 @@ export function SettingsView() {
 
               <button
                 type="button"
-                disabled={!hasToken || !trimmedGistId || syncBusy !== null}
+                disabled={!hasToken || !trimmedGistId || syncBusy !== null || isAnySyncLocked}
                 onClick={handlePush}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-45 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:text-sm"
               >
@@ -1117,7 +1198,7 @@ export function SettingsView() {
               {(hasToken || trimmedGistId) && (
                 <button
                   type="button"
-                  disabled={syncBusy !== null}
+                  disabled={syncBusy !== null || isAnySyncLocked}
                   onClick={handleClearGistCredentials}
                   className="ml-auto inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800 disabled:opacity-45 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                 >

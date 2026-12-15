@@ -30,6 +30,7 @@ import {
   saveAppData,
   type LoadAppDataResult,
 } from '../storage/localStore';
+import { resetSyncBaselinesForLocalReset } from '../sync/syncCoordinator';
 import {
   makeBenefitRecordKey,
   type AppData,
@@ -278,6 +279,8 @@ type AppStoreAction =
   | {
       type: 'APPLY_PRESET_SYNC';
       payload: AppData;
+      /** When true (passive startup sync), preserves existing `lastModified` to avoid spurious sync drift. */
+      preserveLastModified?: boolean;
     }
   | {
       type: 'LOAD_DEMO_DATA';
@@ -1105,7 +1108,12 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
     case 'APPLY_PRESET_SYNC': {
       return {
         ...state,
-        data: action.payload,
+        data: action.preserveLastModified
+          ? {
+              ...action.payload,
+              lastModified: state.data.lastModified,
+            }
+          : action.payload,
       };
     }
 
@@ -1221,10 +1229,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     const nowDate = new Date();
     const resolvedPresets = resolveCardPresetsForDate(CARD_PRESETS, nowDate);
     const syncResult = syncAppDataWithPresets(state.data, resolvedPresets, {
-      now: nowDate.toISOString(),
+      // Passive startup sync must never advance `lastModified`; only user actions bump it.
+      now: state.data.lastModified,
     });
     if (syncResult.data !== state.data) {
-      dispatch({ type: 'APPLY_PRESET_SYNC', payload: syncResult.data });
+      dispatch({
+        type: 'APPLY_PRESET_SYNC',
+        payload: syncResult.data,
+        preserveLastModified: true,
+      });
     }
     if (syncResult.changed) {
       setLastPresetSyncResult(syncResult);
@@ -1655,6 +1668,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const loadDemoData = useCallback(() => {
+    if (state.loadStatus === 'future-version') {
+      return;
+    }
+    // Disable Google Drive auto-sync and clear all sync baselines BEFORE mutating state
+    // so synthetic demo data can never auto-upload and clobber cloud backups.
+    resetSyncBaselinesForLocalReset();
     const now = new Date();
     const demo = createDemoAppData(now);
     dispatch({
@@ -1662,12 +1681,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       payload: demo,
       now: now.toISOString(),
     });
-  }, []);
+  }, [state.loadStatus]);
 
   const clearAllData = useCallback(() => {
     if (state.loadStatus === 'future-version') {
       return;
     }
+    // Disable Google Drive auto-sync and clear all sync baselines BEFORE clearing local data
+    // so an empty portfolio can never auto-upload and overwrite cloud backups.
+    resetSyncBaselinesForLocalReset();
     skipNextSave.current = true;
     clearAppData();
     setLastPresetSyncResult(null);

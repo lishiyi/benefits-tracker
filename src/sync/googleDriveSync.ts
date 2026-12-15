@@ -7,13 +7,19 @@ import {
 import type { StorageLike } from '../storage/localStore';
 import type { AppData } from '../types/models';
 import {
+  SYNC_BUSY_ERROR_MESSAGE,
   SYNC_DATA_FILENAME,
+  acquireSyncLock,
+  buildLocalChangedDuringPullConflict,
   computeAppDataContentHash,
   evaluateSyncConflict,
   getDefaultStorage,
+  isSyncOperationInFlight,
+  subscribeSyncLock,
   validateRemoteSyncPayload,
   type SyncActionDirection,
   type SyncConflictEvaluation,
+  type SyncOperationKind,
 } from './syncCommon';
 
 /**
@@ -69,6 +75,10 @@ export interface GoogleDriveFetchOptions {
 export interface GoogleDriveSyncOptions extends GoogleDriveFetchOptions {
   force?: boolean;
   storage?: StorageLike | null;
+  /** Optional live local-data reader used to detect mid-flight local edits during pull. */
+  getLatestLocalData?: () => AppData;
+  /** Optional mutex operation tag (defaults to `'gdrive-push'` / `'gdrive-pull'`). */
+  operationName?: SyncOperationKind;
 }
 
 export type GoogleTokenPromptMode = '' | 'consent' | 'select_account' | 'none';
@@ -149,6 +159,7 @@ export type PullFromGoogleDriveResult =
       status: 'error';
       error: string;
       statusCode?: number;
+      busy?: boolean;
     };
 
 export type PushToGoogleDriveResult =
@@ -176,6 +187,7 @@ export type PushToGoogleDriveResult =
       status: 'error';
       error: string;
       statusCode?: number;
+      busy?: boolean;
     };
 
 // --- Minimal Google Identity Services (GIS) Token Model type declarations ---
@@ -405,6 +417,59 @@ export function saveGoogleDriveConfig(
   } catch {
     return false;
   }
+}
+
+function hasStoredGoogleDriveConfig(storage: StorageLike | null): boolean {
+  if (!storage) {
+    return false;
+  }
+  try {
+    return storage.getItem(GOOGLE_DRIVE_CONFIG_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads the latest persisted Google Drive config before merging a minimal patch,
+ * preventing stale pre-request snapshots from overwriting concurrent edits to `autoSync`
+ * or `customClientId`.
+ */
+export function patchGoogleDriveConfig(
+  patch: Partial<GoogleDriveSyncConfig>,
+  storage: StorageLike | null = getDefaultStorage(),
+): GoogleDriveSyncConfig {
+  const latest = loadGoogleDriveConfig(storage);
+  const next: GoogleDriveSyncConfig = {
+    ...latest,
+    ...patch,
+  };
+  saveGoogleDriveConfig(next, storage);
+  return next;
+}
+
+/**
+ * Disables Google Drive `autoSync` and clears `lastSyncedHash` after destructive local resets
+ * (`CLEAR_ALL_DATA` / `LOAD_DEMO_DATA`) or pulling data from another cloud provider.
+ * Returns `true` if `autoSync` was previously enabled.
+ */
+export function disableGoogleAutoSyncAndClearBaseline(
+  storage: StorageLike | null = getDefaultStorage(),
+): boolean {
+  const latest = loadGoogleDriveConfig(storage);
+  const wasAutoSyncEnabled = latest.autoSync;
+  if (hasStoredGoogleDriveConfig(storage) || latest.autoSync || latest.lastSyncedHash) {
+    saveGoogleDriveConfig(
+      {
+        ...latest,
+        autoSync: false,
+        lastSyncedHash: undefined,
+      },
+      storage,
+    );
+  }
+  resetGoogleAutoSyncState();
+  return wasAutoSyncEnabled;
 }
 
 export function clearGoogleDriveConfig(
@@ -1057,17 +1122,25 @@ type ResolvedRemoteDriveState =
   | { status: 'auth-expired'; error: string; statusCode: 401 }
   | { status: 'error'; error: string; statusCode?: number };
 
+function resolveGoogleDriveBaselineHash(
+  fallbackConfig: GoogleDriveSyncConfig,
+  storage: StorageLike | null,
+  hadStoredConfigAtStart: boolean,
+): string | undefined {
+  if (hasStoredGoogleDriveConfig(storage)) {
+    const storedHash = loadGoogleDriveConfig(storage).lastSyncedHash?.trim() || undefined;
+    if (hadStoredConfigAtStart || storedHash) {
+      return storedHash;
+    }
+  }
+  return fallbackConfig.lastSyncedHash?.trim() || undefined;
+}
+
 function persistConfigPatch(
-  baseConfig: GoogleDriveSyncConfig,
   patch: Partial<GoogleDriveSyncConfig>,
   storage: StorageLike | null,
 ): GoogleDriveSyncConfig {
-  const next: GoogleDriveSyncConfig = {
-    ...baseConfig,
-    ...patch,
-  };
-  saveGoogleDriveConfig(next, storage);
-  return next;
+  return patchGoogleDriveConfig(patch, storage);
 }
 
 /**
@@ -1099,7 +1172,7 @@ async function resolveAndDownloadRemoteFile(
       return { status: 'error', error: direct.error, statusCode: direct.statusCode };
     }
     // Cached fileId returned 404: clear stale fileId and rediscover via list query.
-    persistConfigPatch(config, { fileId: '' }, storage);
+    persistConfigPatch({ fileId: '' }, storage);
   }
 
   const found = await findGoogleDriveDataFile(accessToken, options);
@@ -1127,7 +1200,7 @@ async function resolveAndDownloadRemoteFile(
 
   // Cache newly discovered fileId immediately.
   if (downloaded.fileId !== cachedFileId) {
-    persistConfigPatch(config, { fileId: downloaded.fileId }, storage);
+    persistConfigPatch({ fileId: downloaded.fileId }, storage);
   }
 
   return {
@@ -1141,9 +1214,10 @@ async function resolveAndDownloadRemoteFile(
 
 /**
  * Safe Pull from Google Drive `appDataFolder`:
- * 1. Resolves `cardperk-data.json` (auto-recovering on stale 404 `fileId`) and validates schema strictly.
- * 2. Evaluates local vs remote conflict via `evaluateSyncConflict('pull', ...)`.
- * 3. Returns `status: 'conflict'` without overwriting when local is newer or diverged, unless `force: true`.
+ * 1. Acquires the module-level sync mutex lock so auto/manual operations never run concurrently.
+ * 2. Resolves `cardperk-data.json` (auto-recovering on stale 404 `fileId`) and validates schema strictly.
+ * 3. Detects mid-flight local edits and evaluates 3-way conflict via `evaluateSyncConflict('pull', ...)`.
+ * 4. Returns `status: 'conflict'` without overwriting when conflicted, unless `force: true`.
  */
 export async function pullFromGoogleDrive(
   accessToken: string,
@@ -1151,75 +1225,17 @@ export async function pullFromGoogleDrive(
   localData: AppData,
   options?: GoogleDriveSyncOptions,
 ): Promise<PullFromGoogleDriveResult> {
-  const syncedAt = options?.now ?? new Date().toISOString();
-  const storage = options?.storage === undefined ? getDefaultStorage() : options.storage;
-
-  const remote = await resolveAndDownloadRemoteFile(accessToken, config, storage, options);
-  if (remote.status === 'auth-expired') {
-    return remote;
-  }
-  if (remote.status === 'error') {
-    return remote;
-  }
-  if (remote.status === 'missing') {
-    return {
-      status: 'error',
-      error: `Google Drive 应用专属空间中尚未找到 ${GOOGLE_DRIVE_DATA_FILENAME}，请先点击「上传到云端」。`,
-    };
+  const releaseLock = acquireSyncLock(options?.operationName ?? 'gdrive-pull');
+  if (!releaseLock) {
+    return { status: 'error', busy: true, error: SYNC_BUSY_ERROR_MESSAGE };
   }
 
-  const conflict = evaluateSyncConflict('pull', localData, remote.data);
-  if (conflict.hasConflict && !options?.force) {
-    return {
-      status: 'conflict',
-      conflict,
-      remoteData: remote.data,
-      fileId: remote.fileId,
-    };
-  }
+  try {
+    const syncedAt = options?.now ?? new Date().toISOString();
+    const storage = options?.storage === undefined ? getDefaultStorage() : options.storage;
+    const hadStoredConfigAtStart = hasStoredGoogleDriveConfig(storage);
+    const initialLocalHash = computeAppDataContentHash(localData);
 
-  persistConfigPatch(
-    config,
-    {
-      fileId: remote.fileId,
-      lastSyncedAt: syncedAt,
-      lastSyncedDirection: 'pull',
-      lastSyncedHash: remote.contentHash,
-    },
-    storage,
-  );
-
-  return {
-    status: conflict.inSync ? 'in-sync' : 'pulled',
-    data: remote.data,
-    summary: remote.summary,
-    contentHash: remote.contentHash,
-    fileId: remote.fileId,
-    syncedAt,
-  };
-}
-
-/**
- * Safe Push to Google Drive `appDataFolder`:
- * 1. Unless `force: true`, checks remote `cardperk-data.json` first and runs `evaluateSyncConflict('push', ...)`.
- * 2. Returns `status: 'conflict'` (without issuing PATCH/POST) when remote is newer or diverged.
- * 3. Creates the file via multipart upload if absent, or updates via PATCH media upload (recovering from 404).
- */
-export async function pushToGoogleDrive(
-  accessToken: string,
-  config: GoogleDriveSyncConfig,
-  localData: AppData,
-  options?: GoogleDriveSyncOptions,
-): Promise<PushToGoogleDriveResult> {
-  const syncedAt = options?.now ?? new Date().toISOString();
-  const storage = options?.storage === undefined ? getDefaultStorage() : options.storage;
-  const canonicalLocal = toCanonicalAppData(localData);
-  const localSummary = summarizeAppData(canonicalLocal);
-  const localHash = computeAppDataContentHash(canonicalLocal);
-
-  let targetFileId = config.fileId.trim();
-
-  if (!options?.force) {
     const remote = await resolveAndDownloadRemoteFile(accessToken, config, storage, options);
     if (remote.status === 'auth-expired') {
       return remote;
@@ -1227,101 +1243,153 @@ export async function pushToGoogleDrive(
     if (remote.status === 'error') {
       return remote;
     }
-
-    if (remote.status === 'found') {
-      targetFileId = remote.fileId;
-      const conflict = evaluateSyncConflict('push', canonicalLocal, remote.data);
-      if (conflict.hasConflict) {
-        return {
-          status: 'conflict',
-          conflict,
-          remoteData: remote.data,
-          fileId: remote.fileId,
-        };
-      }
-      if (conflict.inSync) {
-        persistConfigPatch(
-          config,
-          {
-            fileId: remote.fileId,
-            lastSyncedAt: syncedAt,
-            lastSyncedDirection: 'push',
-            lastSyncedHash: localHash,
-          },
-          storage,
-        );
-        return {
-          status: 'in-sync',
-          data: canonicalLocal,
-          summary: localSummary,
-          contentHash: localHash,
-          fileId: remote.fileId,
-          syncedAt,
-        };
-      }
-    } else {
-      targetFileId = '';
-    }
-  }
-
-  // If we have a fileId, attempt PATCH first; recover cleanly on 404.
-  if (targetFileId) {
-    const patched = await updateGoogleDriveFile(accessToken, targetFileId, canonicalLocal, {
-      fetchImpl: options?.fetchImpl,
-      now: syncedAt,
-    });
-
-    if (patched.ok) {
-      persistConfigPatch(
-        config,
-        {
-          fileId: patched.fileId,
-          lastSyncedAt: patched.syncedAt,
-          lastSyncedDirection: 'push',
-          lastSyncedHash: localHash,
-        },
-        storage,
-      );
+    if (remote.status === 'missing') {
       return {
-        status: 'pushed',
-        data: canonicalLocal,
-        summary: localSummary,
-        contentHash: localHash,
-        fileId: patched.fileId,
-        syncedAt: patched.syncedAt,
+        status: 'error',
+        error: `Google Drive 应用专属空间中尚未找到 ${GOOGLE_DRIVE_DATA_FILENAME}，请先点击「上传到云端」。`,
       };
     }
 
-    if (patched.authExpired) {
-      return { status: 'auth-expired', error: patched.error, statusCode: 401 };
+    const baselineHash = resolveGoogleDriveBaselineHash(config, storage, hadStoredConfigAtStart);
+    const latestLocalData = options?.getLatestLocalData ? options.getLatestLocalData() : localData;
+    const latestLocalHash = computeAppDataContentHash(latestLocalData);
+
+    if (
+      !options?.force &&
+      latestLocalHash !== initialLocalHash &&
+      latestLocalHash !== remote.contentHash
+    ) {
+      return {
+        status: 'conflict',
+        conflict: buildLocalChangedDuringPullConflict(latestLocalData, remote.data, baselineHash),
+        remoteData: remote.data,
+        fileId: remote.fileId,
+      };
     }
 
-    if (!patched.notFound) {
-      return { status: 'error', error: patched.error, statusCode: patched.statusCode };
+    const conflict = evaluateSyncConflict('pull', latestLocalData, remote.data, {
+      lastSyncedHash: baselineHash,
+    });
+    if (conflict.hasConflict && !options?.force) {
+      return {
+        status: 'conflict',
+        conflict,
+        remoteData: remote.data,
+        fileId: remote.fileId,
+      };
     }
 
-    // Stale fileId (404): clear it and fall through to rediscover or create.
-    persistConfigPatch(config, { fileId: '' }, storage);
-    targetFileId = '';
+    persistConfigPatch(
+      {
+        fileId: remote.fileId,
+        lastSyncedAt: syncedAt,
+        lastSyncedDirection: 'pull',
+        lastSyncedHash: remote.contentHash,
+      },
+      storage,
+    );
+
+    return {
+      status: conflict.inSync ? 'in-sync' : 'pulled',
+      data: remote.data,
+      summary: remote.summary,
+      contentHash: remote.contentHash,
+      fileId: remote.fileId,
+      syncedAt,
+    };
+  } finally {
+    releaseLock();
+  }
+}
+
+/**
+ * Safe Push to Google Drive `appDataFolder`:
+ * 1. Acquires the module-level sync mutex lock so auto/manual operations never run concurrently.
+ * 2. Unless `force: true`, checks remote `cardperk-data.json` first and runs 3-way `evaluateSyncConflict('push', ...)`.
+ * 3. Returns `status: 'conflict'` (without issuing PATCH/POST) when conflicted or empty-local-overwrite.
+ * 4. Creates the file via multipart upload if absent, or updates via PATCH media upload (recovering from 404).
+ */
+export async function pushToGoogleDrive(
+  accessToken: string,
+  config: GoogleDriveSyncConfig,
+  localData: AppData,
+  options?: GoogleDriveSyncOptions,
+): Promise<PushToGoogleDriveResult> {
+  const releaseLock = acquireSyncLock(options?.operationName ?? 'gdrive-push');
+  if (!releaseLock) {
+    return { status: 'error', busy: true, error: SYNC_BUSY_ERROR_MESSAGE };
   }
 
-  // When forcing without a valid cached fileId, check if a file already exists to avoid duplicates.
-  if (options?.force) {
-    const existing = await findGoogleDriveDataFile(accessToken, options);
-    if (!existing.ok) {
-      if (existing.authExpired) {
-        return { status: 'auth-expired', error: existing.error, statusCode: 401 };
+  try {
+    const syncedAt = options?.now ?? new Date().toISOString();
+    const storage = options?.storage === undefined ? getDefaultStorage() : options.storage;
+    const hadStoredConfigAtStart = hasStoredGoogleDriveConfig(storage);
+    const canonicalLocal = toCanonicalAppData(localData);
+    const localSummary = summarizeAppData(canonicalLocal);
+    const localHash = computeAppDataContentHash(canonicalLocal);
+
+    let targetFileId = config.fileId.trim();
+
+    if (!options?.force) {
+      const remote = await resolveAndDownloadRemoteFile(accessToken, config, storage, options);
+      if (remote.status === 'auth-expired') {
+        return remote;
       }
-      return { status: 'error', error: existing.error, statusCode: existing.statusCode };
+      if (remote.status === 'error') {
+        return remote;
+      }
+
+      if (remote.status === 'found') {
+        targetFileId = remote.fileId;
+        const baselineHash = resolveGoogleDriveBaselineHash(
+          config,
+          storage,
+          hadStoredConfigAtStart,
+        );
+        const conflict = evaluateSyncConflict('push', canonicalLocal, remote.data, {
+          lastSyncedHash: baselineHash,
+        });
+        if (conflict.hasConflict) {
+          return {
+            status: 'conflict',
+            conflict,
+            remoteData: remote.data,
+            fileId: remote.fileId,
+          };
+        }
+        if (conflict.inSync) {
+          persistConfigPatch(
+            {
+              fileId: remote.fileId,
+              lastSyncedAt: syncedAt,
+              lastSyncedDirection: 'push',
+              lastSyncedHash: localHash,
+            },
+            storage,
+          );
+          return {
+            status: 'in-sync',
+            data: canonicalLocal,
+            summary: localSummary,
+            contentHash: localHash,
+            fileId: remote.fileId,
+            syncedAt,
+          };
+        }
+      } else {
+        targetFileId = '';
+      }
     }
-    if (existing.file) {
-      const patched = await updateGoogleDriveFile(accessToken, existing.file.id, canonicalLocal, {
+
+    // If we have a fileId, attempt PATCH first; recover cleanly on 404.
+    if (targetFileId) {
+      const patched = await updateGoogleDriveFile(accessToken, targetFileId, canonicalLocal, {
         fetchImpl: options?.fetchImpl,
         now: syncedAt,
       });
+
       if (patched.ok) {
         persistConfigPatch(
-          config,
           {
             fileId: patched.fileId,
             lastSyncedAt: patched.syncedAt,
@@ -1339,45 +1407,371 @@ export async function pushToGoogleDrive(
           syncedAt: patched.syncedAt,
         };
       }
+
       if (patched.authExpired) {
         return { status: 'auth-expired', error: patched.error, statusCode: 401 };
       }
+
       if (!patched.notFound) {
         return { status: 'error', error: patched.error, statusCode: patched.statusCode };
       }
-    }
-  }
 
-  // Create brand-new file in appDataFolder via multipart upload.
-  const created = await createGoogleDriveFile(accessToken, canonicalLocal, {
-    fetchImpl: options?.fetchImpl,
-    now: syncedAt,
-  });
-  if (!created.ok) {
-    if (created.authExpired) {
-      return { status: 'auth-expired', error: created.error, statusCode: 401 };
+      // Stale fileId (404): clear it and fall through to rediscover or create.
+      persistConfigPatch({ fileId: '' }, storage);
+      targetFileId = '';
     }
-    return { status: 'error', error: created.error, statusCode: created.statusCode };
-  }
 
-  persistConfigPatch(
-    config,
-    {
+    // When forcing without a valid cached fileId, check if a file already exists to avoid duplicates.
+    if (options?.force) {
+      const existing = await findGoogleDriveDataFile(accessToken, options);
+      if (!existing.ok) {
+        if (existing.authExpired) {
+          return { status: 'auth-expired', error: existing.error, statusCode: 401 };
+        }
+        return { status: 'error', error: existing.error, statusCode: existing.statusCode };
+      }
+      if (existing.file) {
+        const patched = await updateGoogleDriveFile(accessToken, existing.file.id, canonicalLocal, {
+          fetchImpl: options?.fetchImpl,
+          now: syncedAt,
+        });
+        if (patched.ok) {
+          persistConfigPatch(
+            {
+              fileId: patched.fileId,
+              lastSyncedAt: patched.syncedAt,
+              lastSyncedDirection: 'push',
+              lastSyncedHash: localHash,
+            },
+            storage,
+          );
+          return {
+            status: 'pushed',
+            data: canonicalLocal,
+            summary: localSummary,
+            contentHash: localHash,
+            fileId: patched.fileId,
+            syncedAt: patched.syncedAt,
+          };
+        }
+        if (patched.authExpired) {
+          return { status: 'auth-expired', error: patched.error, statusCode: 401 };
+        }
+        if (!patched.notFound) {
+          return { status: 'error', error: patched.error, statusCode: patched.statusCode };
+        }
+      }
+    }
+
+    // Create brand-new file in appDataFolder via multipart upload.
+    const created = await createGoogleDriveFile(accessToken, canonicalLocal, {
+      fetchImpl: options?.fetchImpl,
+      now: syncedAt,
+    });
+    if (!created.ok) {
+      if (created.authExpired) {
+        return { status: 'auth-expired', error: created.error, statusCode: 401 };
+      }
+      return { status: 'error', error: created.error, statusCode: created.statusCode };
+    }
+
+    persistConfigPatch(
+      {
+        fileId: created.fileId,
+        lastSyncedAt: created.syncedAt,
+        lastSyncedDirection: 'create',
+        lastSyncedHash: localHash,
+      },
+      storage,
+    );
+
+    return {
+      status: 'pushed',
+      created: true,
+      data: canonicalLocal,
+      summary: localSummary,
+      contentHash: localHash,
       fileId: created.fileId,
-      lastSyncedAt: created.syncedAt,
-      lastSyncedDirection: 'create',
-      lastSyncedHash: localHash,
-    },
-    storage,
-  );
+      syncedAt: created.syncedAt,
+    };
+  } finally {
+    releaseLock();
+  }
+}
+
+// --- Debounced Auto-Sync Controller (mutex-safe + dirty-reschedule on finally) ---
+
+export const DEFAULT_GOOGLE_AUTO_SYNC_DEBOUNCE_MS = 2500;
+
+export interface GoogleAutoSyncControllerOptions {
+  getLatestData: () => AppData;
+  isReadOnly?: () => boolean;
+  debounceMs?: number;
+  storage?: StorageLike | null;
+  fetchImpl?: typeof fetch;
+  now?: () => string;
+  nowMs?: () => number;
+}
+
+export interface GoogleAutoSyncController {
+  /** Evaluates current state and schedules a debounced auto-upload when dirty and eligible. */
+  scheduleIfDirty: () => boolean;
+  /** Cancels any pending debounce timer without disposing subscriptions. */
+  cancel: () => void;
+  /** Disposes timers and runtime/mutex subscriptions. */
+  dispose: () => void;
+}
+
+/**
+ * Framework-agnostic debounced auto-upload controller for Google Drive AppData:
+ * - Strictly mutually exclusive with manual Drive/Gist operations via the module-level sync mutex.
+ * - On `finally`, if `autoSync` remains enabled, no conflict/auth/error pause occurred, and the latest
+ *   local content hash still differs from `lastSyncedHash`, automatically reschedules another upload
+ *   so edits made while a request was in flight are never dropped.
+ */
+export function createGoogleAutoSyncController(
+  options: GoogleAutoSyncControllerOptions,
+): GoogleAutoSyncController {
+  const debounceMs = options.debounceMs ?? DEFAULT_GOOGLE_AUTO_SYNC_DEBOUNCE_MS;
+  const resolveStorage = () =>
+    options.storage === undefined ? getDefaultStorage() : options.storage;
+  const resolveNow = () => options.now?.() ?? new Date().toISOString();
+  const resolveNowMs = () => options.nowMs?.() ?? Date.now();
+
+  let timerId: ReturnType<typeof globalThis.setTimeout> | null = null;
+  let pausedForHash: string | null = null;
+  let pendingRescheduleOnUnlock = false;
+  let disposed = false;
+
+  const clearTimer = () => {
+    if (timerId !== null) {
+      globalThis.clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const executeAutoPush = (): void => {
+    timerId = null;
+    if (disposed || options.isReadOnly?.()) {
+      return;
+    }
+
+    const storage = resolveStorage();
+    const latestConfig = loadGoogleDriveConfig(storage);
+    if (!latestConfig.autoSync) {
+      return;
+    }
+
+    const runtime = getGoogleDriveRuntimeSnapshot(resolveNowMs());
+    if (
+      runtime.autoSyncState.status === 'paused-conflict' ||
+      runtime.autoSyncState.status === 'paused-auth-expired'
+    ) {
+      return;
+    }
+
+    if (isSyncOperationInFlight()) {
+      pendingRescheduleOnUnlock = true;
+      return;
+    }
+
+    const snapshotData = options.getLatestData();
+    const snapshotHash = computeAppDataContentHash(snapshotData);
+    if (latestConfig.lastSyncedHash && snapshotHash === latestConfig.lastSyncedHash) {
+      return;
+    }
+    if (pausedForHash === snapshotHash) {
+      return;
+    }
+
+    const token = getGoogleAccessToken(resolveNowMs());
+    if (!token) {
+      pausedForHash = snapshotHash;
+      setGoogleAutoSyncState({
+        status: 'paused-auth-expired',
+        message: 'Google 授权已过期，自动上传已停止，请前往「设置」重新连接。',
+        updatedAt: resolveNow(),
+      });
+      return;
+    }
+
+    setGoogleAutoSyncState({
+      status: 'syncing',
+      message: '正在自动上传至 Google Drive...',
+    });
+
+    void pushToGoogleDrive(token, latestConfig, snapshotData, {
+      storage,
+      fetchImpl: options.fetchImpl,
+      now: resolveNow(),
+      operationName: 'gdrive-auto-push',
+    })
+      .then((result) => {
+        if (disposed) {
+          return;
+        }
+        if (result.status === 'pushed' || result.status === 'in-sync') {
+          pausedForHash = null;
+          setGoogleAutoSyncState({
+            status: 'synced',
+            message:
+              result.status === 'in-sync'
+                ? '本地与 Google Drive 已保持一致'
+                : '已自动上传至 Google Drive',
+            updatedAt: result.syncedAt,
+          });
+          return;
+        }
+
+        if (result.status === 'conflict') {
+          pausedForHash = snapshotHash;
+          setGoogleAutoSyncState({
+            status: 'paused-conflict',
+            message: '检测到云端数据冲突，已暂停自动上传，请前往「设置」手动处理。',
+            updatedAt: resolveNow(),
+          });
+          return;
+        }
+
+        if (result.status === 'auth-expired') {
+          pausedForHash = snapshotHash;
+          setGoogleAutoSyncState({
+            status: 'paused-auth-expired',
+            message: 'Google 授权已过期，自动上传已停止，请前往「设置」重新连接。',
+            updatedAt: resolveNow(),
+          });
+          return;
+        }
+
+        if (result.status === 'error') {
+          if (result.busy) {
+            pendingRescheduleOnUnlock = true;
+            resetGoogleAutoSyncState();
+            return;
+          }
+          pausedForHash = snapshotHash;
+          setGoogleAutoSyncState({
+            status: 'paused-error',
+            message: `自动上传未完成：${result.error}`,
+            updatedAt: resolveNow(),
+          });
+        }
+      })
+      .finally(() => {
+        if (disposed || options.isReadOnly?.()) {
+          return;
+        }
+        const postStorage = resolveStorage();
+        const postConfig = loadGoogleDriveConfig(postStorage);
+        const postRuntime = getGoogleDriveRuntimeSnapshot(resolveNowMs());
+        const postStatus = postRuntime.autoSyncState.status;
+        if (
+          !postConfig.autoSync ||
+          postStatus === 'paused-conflict' ||
+          postStatus === 'paused-auth-expired' ||
+          postStatus === 'paused-error'
+        ) {
+          return;
+        }
+        const latestHash = computeAppDataContentHash(options.getLatestData());
+        if (postConfig.lastSyncedHash !== latestHash && pausedForHash !== latestHash) {
+          scheduleIfDirty();
+        }
+      });
+  };
+
+  const scheduleIfDirty = (): boolean => {
+    if (disposed || options.isReadOnly?.()) {
+      clearTimer();
+      return false;
+    }
+
+    const storage = resolveStorage();
+    const config = loadGoogleDriveConfig(storage);
+    if (!config.autoSync) {
+      clearTimer();
+      pendingRescheduleOnUnlock = false;
+      return false;
+    }
+
+    const runtime = getGoogleDriveRuntimeSnapshot(resolveNowMs());
+    const pauseStatus = runtime.autoSyncState.status;
+    if (pauseStatus === 'paused-conflict' || pauseStatus === 'paused-auth-expired') {
+      clearTimer();
+      return false;
+    }
+
+    const currentHash = computeAppDataContentHash(options.getLatestData());
+    if (config.lastSyncedHash && currentHash === config.lastSyncedHash) {
+      clearTimer();
+      return false;
+    }
+    if (pausedForHash === currentHash) {
+      clearTimer();
+      return false;
+    }
+
+    const token = getGoogleAccessToken(resolveNowMs());
+    if (!token) {
+      clearTimer();
+      if (runtime.connected) {
+        pausedForHash = currentHash;
+        setGoogleAutoSyncState({
+          status: 'paused-auth-expired',
+          message: 'Google 授权已过期，自动上传已停止，请前往「设置」重新连接。',
+          updatedAt: resolveNow(),
+        });
+      }
+      return false;
+    }
+
+    if (isSyncOperationInFlight()) {
+      clearTimer();
+      pendingRescheduleOnUnlock = true;
+      return false;
+    }
+
+    clearTimer();
+    timerId = globalThis.setTimeout(executeAutoPush, debounceMs);
+    return true;
+  };
+
+  const unsubscribeRuntime = subscribeGoogleDriveRuntime((snapshot) => {
+    if (disposed) {
+      return;
+    }
+    if (snapshot.autoSyncState.status === 'idle') {
+      pausedForHash = null;
+    }
+    const latestConfig = loadGoogleDriveConfig(resolveStorage());
+    if (!latestConfig.autoSync) {
+      clearTimer();
+      pendingRescheduleOnUnlock = false;
+    }
+  });
+
+  const unsubscribeLock = subscribeSyncLock((activeOperation) => {
+    if (disposed || activeOperation !== null) {
+      return;
+    }
+    if (pendingRescheduleOnUnlock) {
+      pendingRescheduleOnUnlock = false;
+      scheduleIfDirty();
+    }
+  });
 
   return {
-    status: 'pushed',
-    created: true,
-    data: canonicalLocal,
-    summary: localSummary,
-    contentHash: localHash,
-    fileId: created.fileId,
-    syncedAt: created.syncedAt,
+    scheduleIfDirty,
+    cancel: () => {
+      clearTimer();
+      pendingRescheduleOnUnlock = false;
+    },
+    dispose: () => {
+      disposed = true;
+      clearTimer();
+      pendingRescheduleOnUnlock = false;
+      unsubscribeRuntime();
+      unsubscribeLock();
+    },
   };
 }

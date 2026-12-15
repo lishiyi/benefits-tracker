@@ -9,9 +9,11 @@ import {
   clearGoogleDriveConfig,
   clearInMemoryGoogleToken,
   createEmptyGoogleDriveConfig,
+  createGoogleAutoSyncController,
   getGoogleAccessToken,
   isGoogleTokenValid,
   loadGoogleDriveConfig,
+  patchGoogleDriveConfig,
   pullFromGoogleDrive,
   pushToGoogleDrive,
   requestGoogleAccessToken,
@@ -22,7 +24,9 @@ import {
   type GisOAuth2Namespace,
   type GoogleDriveSyncConfig,
 } from './googleDriveSync';
-import { computeAppDataContentHash } from './syncCommon';
+import { GIST_CONFIG_STORAGE_KEY, loadGistConfig, saveGistConfig } from './gistSync';
+import { computeAppDataContentHash, resetSyncLockForTesting } from './syncCommon';
+import { resetSyncBaselinesForLocalReset } from './syncCoordinator';
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike {
   const store = new Map<string, string>(Object.entries(initial));
@@ -71,7 +75,9 @@ function createJsonResponse(body: unknown, status: number = 200): Response {
 
 afterEach(() => {
   clearInMemoryGoogleToken();
+  resetSyncLockForTesting();
   delete (globalThis as { google?: unknown }).google;
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -314,7 +320,11 @@ describe('googleDriveSync Drive API v3 operations (mocked fetch)', () => {
 
     const updated = await pushToGoogleDrive(
       'ya29.demo_token',
-      { ...createEmptyGoogleDriveConfig(), fileId: 'existing-file-123' },
+      {
+        ...createEmptyGoogleDriveConfig(),
+        fileId: 'existing-file-123',
+        lastSyncedHash: computeAppDataContentHash(remoteOlder),
+      },
       localNewer,
       {
         fetchImpl: patchFetch,
@@ -393,7 +403,10 @@ describe('googleDriveSync Drive API v3 operations (mocked fetch)', () => {
 
     const pulled = await pullFromGoogleDrive(
       'ya29.demo_token',
-      createEmptyGoogleDriveConfig(),
+      {
+        ...createEmptyGoogleDriveConfig(),
+        lastSyncedHash: computeAppDataContentHash(localOlder),
+      },
       localOlder,
       {
         fetchImpl: pullFetch,
@@ -530,5 +543,246 @@ describe('googleDriveSync Drive API v3 operations (mocked fetch)', () => {
     expect(forced.status).toBe('pushed');
     expect(forceFetch).toHaveBeenCalledTimes(1);
     expect(forceFetch.mock.calls[0]?.[1]?.method).toBe('PATCH');
+  });
+
+  it('5. blocks empty-portfolio push over non-empty Drive backup and blocks 3-way diverged edits even with newer local lastModified', async () => {
+    const storage = createMemoryStorage();
+    const baseData = makeAppData('2026-12-10T09:00:00.000Z', 'Synced Base Card');
+    const baseHash = computeAppDataContentHash(baseData);
+
+    // 5a. Empty local portfolio pushing over non-empty cloud backup -> forced conflict, zero PATCH
+    saveGoogleDriveConfig(
+      {
+        ...createEmptyGoogleDriveConfig(),
+        fileId: 'file-guard-1',
+        autoSync: false,
+        lastSyncedHash: baseHash,
+      },
+      storage,
+    );
+    const emptyPushFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(baseData), { status: 200 }));
+
+    const emptyRes = await pushToGoogleDrive(
+      'ya29.demo_token',
+      loadGoogleDriveConfig(storage),
+      makeAppData('2026-12-14T10:00:00.000Z'),
+      { fetchImpl: emptyPushFetch, storage },
+    );
+
+    expect(emptyRes.status).toBe('conflict');
+    if (emptyRes.status === 'conflict') {
+      expect(emptyRes.conflict.reason).toBe('empty-local-overwrite');
+    }
+    expect(emptyPushFetch).toHaveBeenCalledTimes(1);
+
+    // 5b. Two devices both modified relative to baseHash; local has newer timestamp -> still MUST conflict!
+    const deviceBRemote = makeAppData('2026-12-11T10:00:00.000Z', 'Device B Card');
+    const deviceALocalNewer = makeAppData('2026-12-14T20:00:00.000Z', 'Device A Newer Card');
+    const divergedFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(deviceBRemote), { status: 200 }));
+
+    const divergedRes = await pushToGoogleDrive(
+      'ya29.demo_token',
+      loadGoogleDriveConfig(storage),
+      deviceALocalNewer,
+      { fetchImpl: divergedFetch, storage },
+    );
+
+    expect(divergedRes.status).toBe('conflict');
+    if (divergedRes.status === 'conflict') {
+      expect(divergedRes.conflict.reason).toBe('diverged-both-modified');
+    }
+    expect(divergedFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('6. persistConfigPatch reads latest storage config so concurrent autoSync/customClientId edits are never clobbered', async () => {
+    const storage = createMemoryStorage();
+    const baseData = makeAppData('2026-12-10T09:00:00.000Z', 'Initial Card');
+    const updatedData = makeAppData('2026-12-13T10:00:00.000Z', 'Updated Card');
+    const baseHash = computeAppDataContentHash(baseData);
+
+    saveGoogleDriveConfig(
+      {
+        fileId: 'file-race-1',
+        autoSync: true,
+        customClientId: 'old-client-id.apps.googleusercontent.com',
+        lastSyncedHash: baseHash,
+      },
+      storage,
+    );
+    const staleSnapshot = loadGoogleDriveConfig(storage);
+
+    let resolvePatchFetch!: (resp: Response) => void;
+    const patchPromise = new Promise<Response>((resolve) => {
+      resolvePatchFetch = resolve;
+    });
+
+    const raceFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(baseData), { status: 200 }))
+      .mockReturnValueOnce(patchPromise);
+
+    const pushPromise = pushToGoogleDrive('ya29.demo_token', staleSnapshot, updatedData, {
+      fetchImpl: raceFetch,
+      storage,
+      now: '2026-12-13T10:05:00.000Z',
+    });
+
+    // Wait a tick until GET completes and PATCH is in flight
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // User concurrently toggles autoSync OFF and updates customClientId mid-request!
+    patchGoogleDriveConfig(
+      {
+        autoSync: false,
+        customClientId: 'new-client-id.apps.googleusercontent.com',
+      },
+      storage,
+    );
+
+    resolvePatchFetch(createJsonResponse({ id: 'file-race-1', modifiedTime: '2026-12-13T10:05:00.000Z' }));
+    const result = await pushPromise;
+    expect(result.status).toBe('pushed');
+
+    const finalConfig = loadGoogleDriveConfig(storage);
+    expect(finalConfig.autoSync).toBe(false);
+    expect(finalConfig.customClientId).toBe('new-client-id.apps.googleusercontent.com');
+    expect(finalConfig.lastSyncedHash).toBe(computeAppDataContentHash(updatedData));
+    expect(finalConfig.lastSyncedAt).toBe('2026-12-13T10:05:00.000Z');
+  });
+
+  it('7. enforces module-level mutex between manual and auto sync, reschedules dirty edits in finally, and protects mid-flight pull', async () => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const baseData = makeAppData('2026-12-10T09:00:00.000Z', 'Base Card');
+    const editAData = makeAppData('2026-12-13T10:00:00.000Z', 'Edit A Card');
+    const editBData = makeAppData('2026-12-13T10:01:00.000Z', 'Edit B Card');
+
+    saveGoogleDriveConfig(
+      {
+        fileId: 'file-auto-1',
+        autoSync: true,
+        customClientId: '',
+        lastSyncedHash: computeAppDataContentHash(baseData),
+      },
+      storage,
+    );
+    const nowMs = 1_700_000_000_000;
+    setInMemoryGoogleToken('ya29.demo_auto_token', nowMs + 3_600_000);
+
+    let currentData = editAData;
+    let resolveFirstPatch!: (resp: Response) => void;
+    const firstPatchDeferred = new Promise<Response>((resolve) => {
+      resolveFirstPatch = resolve;
+    });
+
+    const autoFetch = vi
+      .fn<typeof fetch>()
+      // Auto-push A: GET remote (baseData) -> PATCH (deferred)
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(baseData), { status: 200 }))
+      .mockReturnValueOnce(firstPatchDeferred)
+      // Rescheduled auto-push B: GET remote (editAData) -> PATCH (editBData)
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(editAData), { status: 200 }))
+      .mockResolvedValueOnce(createJsonResponse({ id: 'file-auto-1', modifiedTime: '2026-12-13T10:02:00.000Z' }));
+
+    const controller = createGoogleAutoSyncController({
+      debounceMs: 2500,
+      getLatestData: () => currentData,
+      storage,
+      fetchImpl: autoFetch,
+      now: () => '2026-12-13T10:02:00.000Z',
+      nowMs: () => nowMs,
+    });
+
+    // Trigger edit A and advance debounce timer so auto-push A is in flight
+    expect(controller.scheduleIfDirty()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(autoFetch).toHaveBeenCalledTimes(2);
+
+    // While auto-push A is in flight, a manual pull/push MUST be blocked by the module-level mutex
+    const concurrentManual = await pullFromGoogleDrive(
+      'ya29.demo_auto_token',
+      loadGoogleDriveConfig(storage),
+      currentData,
+      { fetchImpl: autoFetch, storage },
+    );
+    expect(concurrentManual.status).toBe('error');
+    if (concurrentManual.status === 'error') {
+      expect(concurrentManual.busy).toBe(true);
+    }
+    expect(autoFetch).toHaveBeenCalledTimes(2);
+
+    // User makes Edit B while auto-push A is still in flight
+    currentData = editBData;
+
+    // Resolve auto-push A -> finally sees latest hash (editB) !== lastSyncedHash (editA) and reschedules!
+    resolveFirstPatch(createJsonResponse({ id: 'file-auto-1', modifiedTime: '2026-12-13T10:01:30.000Z' }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(loadGoogleDriveConfig(storage).lastSyncedHash).toBe(computeAppDataContentHash(editAData));
+
+    // Advance 2500ms for the rescheduled upload of Edit B
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(autoFetch).toHaveBeenCalledTimes(4);
+    expect(loadGoogleDriveConfig(storage).lastSyncedHash).toBe(computeAppDataContentHash(editBData));
+
+    // Resetting local data (CLEAR_ALL_DATA / LOAD_DEMO_DATA) disables autoSync & clears Drive + Gist baselines
+    saveGistConfig(
+      { token: 'ghp_demo', gistId: 'gist-1', lastSyncedHash: 'abcd1234abcd1234' },
+      storage,
+    );
+    const resetRes = resetSyncBaselinesForLocalReset(storage);
+    expect(resetRes.disabledDriveAutoSync).toBe(true);
+    expect(loadGoogleDriveConfig(storage).autoSync).toBe(false);
+    expect(loadGoogleDriveConfig(storage).lastSyncedHash).toBeUndefined();
+    expect(loadGistConfig(storage).lastSyncedHash).toBeUndefined();
+    expect(storage.getItem(GIST_CONFIG_STORAGE_KEY)).not.toContain('lastSyncedHash');
+
+    // Controller refuses to schedule after autoSync is disabled
+    currentData = makeAppData('2026-12-13T10:05:00.000Z');
+    expect(controller.scheduleIfDirty()).toBe(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(autoFetch).toHaveBeenCalledTimes(4);
+
+    controller.dispose();
+
+    // Mid-flight local mutation during pull returns conflict without overwriting lastSyncedHash
+    const pullStorage = createMemoryStorage();
+    saveGoogleDriveConfig(
+      {
+        fileId: 'file-pull-race',
+        autoSync: false,
+        customClientId: '',
+        lastSyncedHash: computeAppDataContentHash(baseData),
+      },
+      pullStorage,
+    );
+    let liveLocal = baseData;
+    const pullRaceFetch = vi.fn<typeof fetch>().mockImplementation(async () => {
+      // Simulate user editing local state while pull download is in flight
+      liveLocal = editAData;
+      return new Response(serializeAppDataForBackup(editBData), { status: 200 });
+    });
+
+    const pullRaceRes = await pullFromGoogleDrive(
+      'ya29.demo_auto_token',
+      loadGoogleDriveConfig(pullStorage),
+      baseData,
+      {
+        fetchImpl: pullRaceFetch,
+        storage: pullStorage,
+        getLatestLocalData: () => liveLocal,
+      },
+    );
+    expect(pullRaceRes.status).toBe('conflict');
+    if (pullRaceRes.status === 'conflict') {
+      expect(pullRaceRes.conflict.reason).toBe('local-changed-during-pull');
+    }
+    // Baseline must remain untouched because pull was NOT applied
+    expect(loadGoogleDriveConfig(pullStorage).lastSyncedHash).toBe(computeAppDataContentHash(baseData));
   });
 });
