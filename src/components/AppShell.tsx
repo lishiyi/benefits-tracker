@@ -37,8 +37,11 @@ export function AppShell({
 }: AppShellProps) {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Top Header (Sticky on md+ viewports; includes nav tabs on md+) */}
-      <header className="top-0 z-30 border-b border-slate-200/90 bg-white/90 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/90 md:sticky">
+      {/* Top Header (Sticky with iOS safe-area-inset-top support; includes nav tabs on md+) */}
+      <header
+        className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95"
+        style={{ paddingTop: 'env(safe-area-inset-top)' }}
+      >
         <div className="mx-auto flex h-11 max-w-4xl items-center justify-between gap-3 px-4 sm:px-6 md:h-14">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">
