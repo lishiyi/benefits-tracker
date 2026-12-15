@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -18,6 +19,10 @@ import {
   type RadarStatusFilter,
   type VoucherRadarItem,
 } from '../engine/dashboardEngine';
+import {
+  evaluateCardRenewal,
+  evaluateCardRenewals,
+} from '../engine/renewalEngine';
 import { useAppStore } from '../store/useAppStore';
 import {
   BENEFIT_CATEGORIES,
@@ -28,6 +33,7 @@ import { KpiBar } from './KpiBar';
 import { PartialRedeemModal } from './PartialRedeemModal';
 import { RadarFilterBar, type RadarGroupBy } from './RadarFilterBar';
 import { RadarItemCard } from './RadarItemCard';
+import { RenewalReviewModal } from './RenewalReviewModal';
 
 export type UrgencySectionKey = 'urgent' | 'warning' | 'normal';
 
@@ -208,6 +214,8 @@ export function DashboardView() {
     restoreBenefit,
     markVoucherUsed,
     restoreVoucher,
+    upsertRenewalReview,
+    deleteRenewalReview,
     loadDemoData,
     clearAllData,
   } = useAppStore();
@@ -220,6 +228,8 @@ export function DashboardView() {
   const [awaitingExpanded, setAwaitingExpanded] = useState<boolean>(true);
   const [resolvedExpanded, setResolvedExpanded] = useState<boolean>(false);
   const [partialTarget, setPartialTarget] = useState<BenefitRadarItem | null>(null);
+  const [renewalModalCardId, setRenewalModalCardId] = useState<string | null>(null);
+  const [renewalBannerExpanded, setRenewalBannerExpanded] = useState<boolean>(false);
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<UrgencySectionKey[]>(() =>
     readCollapsedSections(),
@@ -243,6 +253,22 @@ export function DashboardView() {
     selectedCardId === 'all' || snapshot.activeCards.some((c) => c.id === selectedCardId)
       ? selectedCardId
       : 'all';
+
+  const pendingRenewals = useMemo(() => {
+    const allInWindow = evaluateCardRenewals(data, new Date(), valuationMode);
+    return allInWindow.filter(
+      (item) =>
+        item.needsAttention &&
+        (effectiveCardId === 'all' || item.card.id === effectiveCardId),
+    );
+  }, [data, valuationMode, effectiveCardId]);
+
+  const activeRenewalEvaluation = useMemo(() => {
+    if (!renewalModalCardId) return null;
+    const card = data.cards.find((c) => c.id === renewalModalCardId);
+    if (!card) return null;
+    return evaluateCardRenewal(card, data, new Date(), valuationMode);
+  }, [renewalModalCardId, data, valuationMode]);
 
   const isFilteredByCardOrCategory =
     effectiveCardId !== 'all' || selectedCategory !== 'all';
@@ -434,6 +460,154 @@ export function DashboardView() {
         onValuationModeChange={setValuationMode}
         hasCustomValuation={snapshot.hasCustomValuation}
       />
+
+      {/* Compact Annual Fee Renewal Review Banner */}
+      {pendingRenewals.length > 0 && (() => {
+        const primary = pendingRenewals[0]!;
+        const isGrace = primary.phase === 'grace-window';
+        const hasMultiple = pendingRenewals.length > 1;
+        const formatWindowStatus = (item: typeof primary) =>
+          item.phase === 'grace-window'
+            ? item.graceDaysRemaining === 0
+              ? '退费窗口最后 1 天'
+              : `年费退费窗口剩 ${item.graceDaysRemaining} 天`
+            : `年费倒计时 ${item.daysUntilAnniversary} 天`;
+
+        return (
+          <section
+            aria-label="年费续费体检提醒"
+            className={`overflow-hidden rounded-xl border transition-colors ${
+              isGrace
+                ? 'border-rose-200/90 bg-rose-50/70 dark:border-rose-900/70 dark:bg-rose-950/25'
+                : 'border-amber-200/90 bg-amber-50/70 dark:border-amber-900/70 dark:bg-amber-950/25'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <CalendarClock
+                  className={`h-4 w-4 shrink-0 ${
+                    isGrace
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                <p className="min-w-0 flex-1 text-xs leading-snug text-slate-800 dark:text-slate-100">
+                  <span className="font-semibold">{primary.card.name}</span>
+                  <span className="mx-1 text-slate-400 dark:text-slate-500">·</span>
+                  <span
+                    className={`font-semibold tabular-nums ${
+                      isGrace
+                        ? 'text-rose-700 dark:text-rose-300'
+                        : 'text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    {formatWindowStatus(primary)}
+                  </span>
+                  <span className="mx-1 text-slate-400 dark:text-slate-500">·</span>
+                  <span className="whitespace-nowrap tabular-nums text-slate-600 dark:text-slate-300">
+                    过去一年净收益{' '}
+                    <strong
+                      className={
+                        primary.metrics.netValue >= 0
+                          ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                          : 'font-semibold text-rose-700 dark:text-rose-400'
+                      }
+                    >
+                      {primary.metrics.netValue >= 0 ? '+' : ''}
+                      {formatMoney(primary.metrics.netValue)}
+                    </strong>
+                  </span>
+                </p>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {hasMultiple && (
+                  <button
+                    type="button"
+                    onClick={() => setRenewalBannerExpanded((prev) => !prev)}
+                    aria-expanded={renewalBannerExpanded}
+                    className="inline-flex items-center gap-0.5 rounded-lg border border-slate-200/80 bg-white/80 px-2 py-1 text-[11px] font-medium text-slate-700 tabular-nums transition-colors hover:bg-white dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <span>+{pendingRenewals.length - 1}</span>
+                    {renewalBannerExpanded ? (
+                      <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setRenewalModalCardId(primary.card.id)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold text-white shadow-2xs transition-colors ${
+                    isGrace
+                      ? 'bg-rose-600 hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400'
+                      : 'bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200'
+                  }`}
+                >
+                  去体检
+                </button>
+              </div>
+            </div>
+
+            {hasMultiple && renewalBannerExpanded && (
+              <div
+                className={`divide-y border-t ${
+                  isGrace
+                    ? 'divide-rose-200/60 border-rose-200/70 dark:divide-rose-900/50 dark:border-rose-900/60'
+                    : 'divide-amber-200/60 border-amber-200/70 dark:divide-amber-900/50 dark:border-amber-900/60'
+                }`}
+              >
+                {pendingRenewals.slice(1).map((item) => {
+                  const itemGrace = item.phase === 'grace-window';
+                  return (
+                    <div
+                      key={item.card.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <p className="min-w-0 flex-1 pl-6 text-xs leading-snug text-slate-800 dark:text-slate-100">
+                        <span className="font-semibold">{item.card.name}</span>
+                        <span className="mx-1 text-slate-400 dark:text-slate-500">·</span>
+                        <span
+                          className={`font-semibold tabular-nums ${
+                            itemGrace
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : 'text-amber-800 dark:text-amber-300'
+                          }`}
+                        >
+                          {formatWindowStatus(item)}
+                        </span>
+                        <span className="mx-1 text-slate-400 dark:text-slate-500">·</span>
+                        <span className="whitespace-nowrap tabular-nums text-slate-600 dark:text-slate-300">
+                          净收益{' '}
+                          <strong
+                            className={
+                              item.metrics.netValue >= 0
+                                ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                                : 'font-semibold text-rose-700 dark:text-rose-400'
+                            }
+                          >
+                            {item.metrics.netValue >= 0 ? '+' : ''}
+                            {formatMoney(item.metrics.netValue)}
+                          </strong>
+                        </span>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setRenewalModalCardId(item.card.id)}
+                        className="shrink-0 rounded-lg border border-slate-200/90 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+                      >
+                        去体检
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Lightweight Filter Bar */}
       <RadarFilterBar
@@ -779,6 +953,14 @@ export function DashboardView() {
         item={partialTarget}
         onClose={() => setPartialTarget(null)}
         onConfirm={redeemBenefitPartial}
+      />
+
+      {/* Annual Fee Renewal Review Modal */}
+      <RenewalReviewModal
+        evaluation={activeRenewalEvaluation}
+        onClose={() => setRenewalModalCardId(null)}
+        onSave={upsertRenewalReview}
+        onDeleteReview={deleteRenewalReview}
       />
     </div>
   );

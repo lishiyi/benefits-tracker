@@ -27,6 +27,35 @@ export type ValuationMode = 'face' | 'personal';
 
 export type BenefitRedemptionStatus = 'posted' | 'pending';
 
+export type RenewalDecision = 'keep' | 'downgrade' | 'cancel' | 'undecided';
+
+export interface RetentionOffer {
+  /** Human-readable offer summary (e.g., "Spend $3,000 in 3 months for 30k pts"). */
+  summary: string;
+  /** Estimated cash value of the retention bonus (>= 0). */
+  bonusValue?: number;
+  /** Minimum spend requirement (>= 0). */
+  minSpend?: number;
+  /** Optional spend deadline in `YYYY-MM-DD` format. */
+  deadline?: string;
+}
+
+export interface RenewalReview {
+  id: string;
+  /** Anniversary year corresponding to this annual fee cycle (e.g., 2026). */
+  cycleYear: number;
+  /** Resolved anniversary date (`YYYY-MM-DD`) for this review cycle. */
+  anniversaryDate: string;
+  /** Snapshot of the card's annual fee when evaluated. */
+  annualFee: number;
+  decision: RenewalDecision;
+  /** ISO 8601 timestamp when the decision was recorded. */
+  decidedAt?: string;
+  /** Optional retention offer details offered by the issuer. */
+  retentionOffer?: RetentionOffer;
+  note?: string;
+}
+
 /** Composite index key for BenefitRecord entries: `${benefitId}::${cycleKey}`. */
 export type BenefitRecordKey = `${string}::${string}`;
 
@@ -47,6 +76,8 @@ export interface Card {
   presetId?: string;
   /** Optional list of preset benefit IDs explicitly unchecked or deleted by the user. */
   dismissedPresetBenefitIds?: string[];
+  /** Optional annual fee renewal decisions and retention offer history. */
+  renewalReviews?: RenewalReview[];
 }
 
 export interface Benefit {

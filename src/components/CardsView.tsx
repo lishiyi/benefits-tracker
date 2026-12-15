@@ -12,6 +12,7 @@ import {
   hasAnyCustomPersonalValuation,
   type BenefitRadarItem,
 } from '../engine/dashboardEngine';
+import { evaluateCardRenewal, type CardRenewalEvaluation } from '../engine/renewalEngine';
 import { useAppStore, type BenefitDraft, type CardDraft } from '../store/useAppStore';
 import type { Benefit, Card } from '../types/models';
 import { formatMoney } from '../utils/formatters';
@@ -21,6 +22,7 @@ import { CardEditorModal } from './CardEditorModal';
 import { CardItemPanel } from './CardItemPanel';
 import { ConfirmDialog } from './ConfirmDialog';
 import { PartialRedeemModal } from './PartialRedeemModal';
+import { RenewalReviewModal } from './RenewalReviewModal';
 
 type DeleteTarget =
   | { kind: 'card'; card: Card; benefitCount: number }
@@ -35,6 +37,8 @@ export function CardsView() {
     updateCard,
     setCardArchived,
     deleteCard,
+    upsertRenewalReview,
+    deleteRenewalReview,
     addBenefit,
     updateBenefit,
     deleteBenefit,
@@ -60,6 +64,7 @@ export function CardsView() {
     benefit: Benefit | null;
   }>({ open: false, card: null, benefit: null });
   const [partialTarget, setPartialTarget] = useState<BenefitRadarItem | null>(null);
+  const [renewalModalCardId, setRenewalModalCardId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 
   const portfolio = useMemo(
@@ -67,6 +72,24 @@ export function CardsView() {
     [data, valuationMode],
   );
   const hasCustomValuation = useMemo(() => hasAnyCustomPersonalValuation(data), [data]);
+
+  const renewalEvaluationMap = useMemo(() => {
+    const map = new Map<string, CardRenewalEvaluation>();
+    const today = new Date();
+    for (const card of data.cards) {
+      if (card.annualFee > 0 && card.anniversaryDate) {
+        const evaluation = evaluateCardRenewal(card, data, today, valuationMode);
+        if (evaluation) {
+          map.set(card.id, evaluation);
+        }
+      }
+    }
+    return map;
+  }, [data, valuationMode]);
+
+  const activeRenewalEvaluation = renewalModalCardId
+    ? (renewalEvaluationMap.get(renewalModalCardId) ?? null)
+    : null;
 
   const toggleExpandCard = (cardId: string) => {
     setExpandedCardIds((prev) => {
@@ -272,9 +295,11 @@ export function CardsView() {
               key={item.card.id}
               item={item}
               valuationMode={valuationMode}
+              renewalEvaluation={renewalEvaluationMap.get(item.card.id) ?? null}
               expanded={expandedCardIds.has(item.card.id)}
               onToggleExpand={() => toggleExpandCard(item.card.id)}
               onEditCard={setEditingCard}
+              onOpenRenewalReview={(card) => setRenewalModalCardId(card.id)}
               onToggleArchive={(card) => setCardArchived(card.id, true)}
               onDeleteCard={(card, benefitCount) =>
                 setDeleteTarget({ kind: 'card', card, benefitCount })
@@ -332,9 +357,12 @@ export function CardsView() {
                 <CardItemPanel
                   key={item.card.id}
                   item={item}
+                  valuationMode={valuationMode}
+                  renewalEvaluation={renewalEvaluationMap.get(item.card.id) ?? null}
                   expanded={expandedCardIds.has(item.card.id)}
                   onToggleExpand={() => toggleExpandCard(item.card.id)}
                   onEditCard={setEditingCard}
+                  onOpenRenewalReview={(card) => setRenewalModalCardId(card.id)}
                   onToggleArchive={(card) => setCardArchived(card.id, false)}
                   onDeleteCard={(card, benefitCount) =>
                     setDeleteTarget({ kind: 'card', card, benefitCount })
@@ -388,6 +416,14 @@ export function CardsView() {
         item={partialTarget}
         onClose={() => setPartialTarget(null)}
         onConfirm={redeemBenefitPartial}
+      />
+
+      {/* Annual Fee Renewal Review Modal */}
+      <RenewalReviewModal
+        evaluation={activeRenewalEvaluation}
+        onClose={() => setRenewalModalCardId(null)}
+        onSave={upsertRenewalReview}
+        onDeleteReview={deleteRenewalReview}
       />
 
       {/* Delete Confirmation Dialog */}

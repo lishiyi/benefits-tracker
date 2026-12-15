@@ -10,8 +10,8 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 +-----------------------------------------------------------------------+
 |                           UI Layer (React)                            |
 |  src/App.tsx + src/components/ (AppShell, DashboardView, KpiBar,      |
-|  RadarFilterBar, RadarItemCard, PartialRedeemModal, CardsView,        |
-|  CardItemPanel, AddCardWizardModal, CardEditorModal,                  |
+|  RadarFilterBar, RadarItemCard, PartialRedeemModal, RenewalReviewModal,|
+|  CardsView, CardItemPanel, AddCardWizardModal, CardEditorModal,        |
 |  BenefitEditorModal, VouchersView, VoucherCard, VoucherEditorModal,   |
 |  SettingsView, BackupImportModal, SyncConflictModal, ConfirmDialog)   |
 +-----------------------------+-----------------------------------------+
@@ -24,8 +24,8 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 |   cycleEngine.ts       |  |   useAppStore.ts    |  |   backupValidator.ts    |
 |   dashboardEngine.ts   |  | src/storage/        |  |   localStore.ts         |
 |   cardRoiEngine.ts     |  |   localStore.ts     |  | src/sync/               |
-|   voucherEngine.ts     |  |                     |  |   syncCommon.ts         |
-|                        |  |                     |  |   googleDriveSync.ts    |
+|   renewalEngine.ts     |  |                     |  |   syncCommon.ts         |
+|   voucherEngine.ts     |  |                     |  |   googleDriveSync.ts    |
 |                        |  |                     |  |   gistSync.ts           |
 +-----------+------------+  +----------+----------+  +------------+------------+
             |                          |                          |
@@ -52,9 +52,10 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 - **`src/engine/valuationEngine.ts`**: Pure personal valuation engine (`ValuationMode`, `getEffectiveBenefitTotal`, `getEffectiveBenefitUsed`, `getEffectiveBenefitRemaining`, `getEffectiveVoucherValue`, `hasCustomPersonalValue`, `hasAnyCustomPersonalValuation`) distinguishing `personalValue === undefined` (defaults to face amount) from explicit `0`, with proportional partial-redemption scaling and division-by-zero protection.
 - **`src/engine/dashboardEngine.ts`**: Pure dashboard aggregation engine computing annual KPI metrics (`annualRedeemedTotal` strictly from confirmed `postedAmount`, `annualPendingTotal` footnote, `totalAnnualFee`, `netValue`, `recoveryRate`, `currentCycleRemainingTotal` strictly from unspent `remainingAmount`) in `'face'` or `'personal'` valuation mode, resolving pending-credit breakdowns (`resolveBenefitRecordBreakdown`, `postedAmount`, `pendingAmount`, `oldestPendingDate`, `pendingDays`, `isPendingOverdue >= 14`), sorting active benefits and non-expired vouchers by `daysRemaining`, grouping into urgency tiers (`urgent` / `warning` / `normal`), hoisting overdue pending credits to the top reconciliation block, filtering by card/status (`all` / `available` / `pending-credit` / `completed`)/normalized category (`getRadarItemCategory`) and optional `hideZeroValued`, exposing ordered `availableCategories`, and separating completed/skipped items.
 - **`src/engine/cardRoiEngine.ts`**: Pure per-card ROI and anniversary engine (`calculateCardAnnualRoi`, `calculateDaysUntilNextAnniversary`, `buildCardsPortfolio`) calculating single-card annual fee recovery progress (strictly counting confirmed posted amounts while surfacing `pendingCreditTotal`), net breakeven surplus/deficit, annualized potential value, next anniversary countdown, and active vs. archived card grouping.
+- **`src/engine/renewalEngine.ts`**: Pure annual-fee renewal review engine (`resolveRenewalWindow`, `evaluateCardRenewal`, `evaluateCardRenewals`) detecting pre-anniversary (`upcoming`, 1–30 days before) and post-anniversary full-refund (`grace-window`, 0–30 days after) windows across cross-year and leap-day (`02-29`) boundaries, computing trailing 12-month posted ROI and retention offer net impact under `'face'` or `'personal'` valuation mode, and tracking resolved vs. pending renewal decisions.
 - **`src/engine/voucherEngine.ts`**: Pure voucher wallet engine (`resolveEffectiveVoucherStatus`, `expireOverdueVouchers`, `buildVoucherWalletSnapshot`) supporting voucher-type filtering, ascending countdown sorting, and automatic transition of overdue active vouchers to `expired` in the history section.
 - **`src/engine/presetSyncEngine.ts`**: Pure template benefit synchronization engine (`resolveCardPreset`, `syncAppDataWithPresets`) that propagates built-in `CardPreset` additions, in-place benefit updates, and retirements onto matching user cards while preserving `Benefit.id` redemption history, custom benefits, and `dismissedPresetBenefitIds`.
-- **`src/engine/*.test.ts`**: Vitest unit test suites for `cycleEngine`, `dashboardEngine`, `cardRoiEngine`, `voucherEngine`, and `presetSyncEngine`.
+- **`src/engine/*.test.ts`**: Vitest unit test suites for `cycleEngine`, `dashboardEngine`, `cardRoiEngine`, `renewalEngine`, `voucherEngine`, and `presetSyncEngine`.
 - **`src/storage/localStore.ts`**: Defensive `localStorage` persistence wrapper with empty-state initialization, runtime structural validation/sanitization, and sequential version migration hooks.
 - **`src/storage/backupValidator.ts`**: Strict Schema validator (`validateAppDataBackup`), canonical credential-free backup serializer (`serializeAppDataForBackup`), dated filename generator (`buildBackupFilename`), and entity count summarizer (`summarizeAppData`) used before JSON import and Gist pull.
 - **`src/storage/*.test.ts`**: Unit tests verifying read/write roundtrips, corruption recovery, schema migrations, strict JSON validation error reporting, and credential isolation.
@@ -65,7 +66,7 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 - **`src/data/cardPresets.ts`**: Pure data catalog of 2026 mainstream credit card templates across Amex, Chase, Citi, and Capital One (including Discover) (`CARD_PRESETS`, `CARD_COLOR_SWATCHES`, `PRESET_BANK_LABELS`, `PRESET_CATEGORY_LABELS`, `CARD_PRESETS_DISCLAIMER`) for one-click wizard import.
 - **`src/data/rotatingCategories.ts` & `src/data/rotatingCategories.test.ts`**: Pure quarterly 5% rotating cash-back calendar registry (`ROTATING_CATEGORY_CALENDARS`) and date-aware preset resolver (`resolveCardPresetsForDate`, `resolveRotatingBenefitPreset`, `getQuarterKey`, `getNextQuarterKey`) that injects the active quarter's (and announced upcoming quarter's) categories into Chase Freedom Flex and Discover it Cash Back templates for both `AddCardWizardModal` and automatic `presetSyncEngine` updates.
 - **`src/data/demoData.ts`**: Strictly synthetic demo dataset generator anchored to an injectable reference date for empty-state previewing.
-- **`src/components/`**: Mobile-first presentation layer (`AppShell`, `DashboardView`, `KpiBar`, `RadarFilterBar`, `RadarItemCard`, `PartialRedeemModal`, `CardsView`, `CardItemPanel`, `AddCardWizardModal`, `CardEditorModal`, `BenefitEditorModal`, `VouchersView`, `VoucherCard`, `VoucherEditorModal`, `SettingsView`, `BackupImportModal`, `SyncConflictModal`, `ConfirmDialog`).
+- **`src/components/`**: Mobile-first presentation layer (`AppShell`, `DashboardView`, `KpiBar`, `RadarFilterBar`, `RadarItemCard`, `PartialRedeemModal`, `RenewalReviewModal`, `CardsView`, `CardItemPanel`, `AddCardWizardModal`, `CardEditorModal`, `BenefitEditorModal`, `VouchersView`, `VoucherCard`, `VoucherEditorModal`, `SettingsView`, `BackupImportModal`, `SyncConflictModal`, `ConfirmDialog`).
 - **`src/utils/benefitCategories.ts` & `src/utils/benefitCategories.test.ts`**: Canonical 9-category benefit/voucher taxonomy and Lucide icon registry (`BENEFIT_CATEGORIES`, `BENEFIT_CATEGORY_MAP`, `normalizeBenefitCategory`, `getBenefitCategoryMeta`, `getVoucherCategoryKey`) powering category filtering, category grouping, and consistent icon badges across cards and modals.
 - **`src/utils/formatters.ts`**: Pure display formatters for currency, frequencies, voucher types, countdown labels, short dates, and timestamps.
 - **`src/pwa/registerSw.ts` & `public/sw.js`**: 3-tier Service Worker caching (`shell`, `chunks`, `media`) with `version.json` delta pre-warming (`SYNC_DELTA`), compile-time `__APP_BUILD_ID__` comparison, iOS Home Screen standalone PWA foreground resume checks (`visibilitychange`, `pageshow`, `online`), safe auto-reload with loop/editing guards, and reactive update UI state.
@@ -99,6 +100,7 @@ All persisted data is stored under `localStorage["cardperk:app-data"]` as a seri
 | `color` | `string` | Visual accent color token or hex value. |
 | `archived` | `boolean` | Soft-archive flag for closed/inactive cards. |
 | `createdAt` | `string` | ISO 8601 creation timestamp. |
+| `renewalReviews` | `RenewalReview[]?` | Optional annual fee renewal decisions (`keep` / `downgrade` / `cancel` / `undecided`), fee snapshots, and retention offer history (`summary`, `bonusValue?`, `minSpend?`, `deadline?`). |
 
 ### `Benefit`
 

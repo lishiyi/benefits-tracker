@@ -39,6 +39,9 @@ import {
   type BenefitRedemptionEntry,
   type BenefitRedemptionStatus,
   type Card,
+  type RenewalDecision,
+  type RenewalReview,
+  type RetentionOffer,
   type ValuationMode,
   type Voucher,
   type VoucherStatus,
@@ -85,6 +88,16 @@ export interface CardDraft {
 }
 
 export type CardUpdatePatch = Partial<CardDraft>;
+
+export interface RenewalReviewDraft {
+  id?: string;
+  cycleYear: number;
+  anniversaryDate: string;
+  annualFee: number;
+  decision: RenewalDecision;
+  retentionOffer?: RetentionOffer;
+  note?: string;
+}
 
 export interface BenefitDraft {
   title: string;
@@ -223,6 +236,18 @@ type AppStoreAction =
   | {
       type: 'DELETE_CARD';
       cardId: string;
+      now: string;
+    }
+  | {
+      type: 'UPSERT_RENEWAL_REVIEW';
+      cardId: string;
+      review: RenewalReview;
+      now: string;
+    }
+  | {
+      type: 'DELETE_RENEWAL_REVIEW';
+      cardId: string;
+      reviewId: string;
       now: string;
     }
   | {
@@ -867,6 +892,59 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
       };
     }
 
+    case 'UPSERT_RENEWAL_REVIEW': {
+      const nextCards = state.data.cards.map((card) => {
+        if (card.id !== action.cardId) {
+          return card;
+        }
+        const existing = card.renewalReviews ?? [];
+        const matchIndex = existing.findIndex(
+          (item) =>
+            item.id === action.review.id || item.cycleYear === action.review.cycleYear,
+        );
+        const nextReviews =
+          matchIndex >= 0
+            ? existing.map((item, idx) => (idx === matchIndex ? action.review : item))
+            : [...existing, action.review];
+        nextReviews.sort((a, b) => b.cycleYear - a.cycleYear);
+        return {
+          ...card,
+          renewalReviews: nextReviews,
+        };
+      });
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          cards: nextCards,
+        },
+      };
+    }
+
+    case 'DELETE_RENEWAL_REVIEW': {
+      const nextCards = state.data.cards.map((card) => {
+        if (card.id !== action.cardId) {
+          return card;
+        }
+        const nextReviews = (card.renewalReviews ?? []).filter(
+          (item) => item.id !== action.reviewId,
+        );
+        return {
+          ...card,
+          renewalReviews: nextReviews.length > 0 ? nextReviews : undefined,
+        };
+      });
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          cards: nextCards,
+        },
+      };
+    }
+
     case 'ADD_BENEFIT': {
       return {
         ...state,
@@ -1043,6 +1121,8 @@ export interface AppStoreContextValue {
   updateCard: (cardId: string, patch: CardUpdatePatch) => void;
   setCardArchived: (cardId: string, archived: boolean) => void;
   deleteCard: (cardId: string) => void;
+  upsertRenewalReview: (cardId: string, draft: RenewalReviewDraft) => string;
+  deleteRenewalReview: (cardId: string, reviewId: string) => void;
   addBenefit: (cardId: string, benefitDraft: BenefitDraft) => string;
   updateBenefit: (benefitId: string, patch: BenefitUpdatePatch) => void;
   deleteBenefit: (benefitId: string) => void;
@@ -1368,6 +1448,59 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const upsertRenewalReview = useCallback(
+    (cardId: string, draft: RenewalReviewDraft): string => {
+      const now = new Date().toISOString();
+      const reviewId = draft.id?.trim() || createEntityId('rev');
+      const trimmedNote = draft.note?.trim();
+      const trimmedOfferSummary = draft.retentionOffer?.summary?.trim();
+      const trimmedOfferDeadline = draft.retentionOffer?.deadline?.trim();
+      const normalizedOffer: RetentionOffer | undefined = trimmedOfferSummary
+        ? {
+            summary: trimmedOfferSummary,
+            ...(draft.retentionOffer?.bonusValue !== undefined &&
+            Number.isFinite(draft.retentionOffer.bonusValue)
+              ? { bonusValue: Math.max(0, roundCurrency(draft.retentionOffer.bonusValue)) }
+              : {}),
+            ...(draft.retentionOffer?.minSpend !== undefined &&
+            Number.isFinite(draft.retentionOffer.minSpend)
+              ? { minSpend: Math.max(0, roundCurrency(draft.retentionOffer.minSpend)) }
+              : {}),
+            ...(trimmedOfferDeadline ? { deadline: trimmedOfferDeadline } : {}),
+          }
+        : undefined;
+
+      const review: RenewalReview = {
+        id: reviewId,
+        cycleYear: draft.cycleYear,
+        anniversaryDate: draft.anniversaryDate.trim(),
+        annualFee: Math.max(0, roundCurrency(draft.annualFee)),
+        decision: draft.decision,
+        ...(draft.decision !== 'undecided' ? { decidedAt: now } : {}),
+        ...(normalizedOffer !== undefined ? { retentionOffer: normalizedOffer } : {}),
+        ...(trimmedNote ? { note: trimmedNote } : {}),
+      };
+
+      dispatch({
+        type: 'UPSERT_RENEWAL_REVIEW',
+        cardId,
+        review,
+        now,
+      });
+      return reviewId;
+    },
+    [],
+  );
+
+  const deleteRenewalReview = useCallback((cardId: string, reviewId: string) => {
+    dispatch({
+      type: 'DELETE_RENEWAL_REVIEW',
+      cardId,
+      reviewId,
+      now: new Date().toISOString(),
+    });
+  }, []);
+
   const addBenefit = useCallback((cardId: string, benefitDraft: BenefitDraft): string => {
     const now = new Date().toISOString();
     const benefitId = createEntityId('ben');
@@ -1500,6 +1633,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       updateCard,
       setCardArchived,
       deleteCard,
+      upsertRenewalReview,
+      deleteRenewalReview,
       addBenefit,
       updateBenefit,
       deleteBenefit,
@@ -1533,6 +1668,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       updateCard,
       setCardArchived,
       deleteCard,
+      upsertRenewalReview,
+      deleteRenewalReview,
       addBenefit,
       updateBenefit,
       deleteBenefit,

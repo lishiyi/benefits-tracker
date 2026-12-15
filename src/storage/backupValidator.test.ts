@@ -313,4 +313,62 @@ describe('backupValidator', () => {
     ];
     expect(validateAppDataBackup(JSON.stringify(badEntryDate)).ok).toBe(false);
   });
+
+  it('validates and preserves optional renewalReviews on cards while rejecting malformed reviews', () => {
+    const withReviews = createValidSampleAppData();
+    withReviews.cards[0]!.renewalReviews = [
+      {
+        id: 'rev-2026',
+        cycleYear: 2026,
+        anniversaryDate: '2026-03-15',
+        annualFee: 695,
+        decision: 'keep',
+        decidedAt: '2026-03-10T09:00:00.000Z',
+        retentionOffer: {
+          summary: 'Spend $3,000 in 3 months for 30k pts',
+          bonusValue: 300,
+          minSpend: 3000,
+          deadline: '2026-06-10',
+        },
+        note: 'Accepted retention offer',
+      },
+    ];
+
+    const exported = serializeAppDataForBackup(withReviews);
+    const validated = validateAppDataBackup(exported);
+    expect(validated.ok).toBe(true);
+    if (validated.ok) {
+      expect(validated.data.cards[0]?.renewalReviews).toEqual(withReviews.cards[0]?.renewalReviews);
+    }
+
+    // Invalid decision
+    const badDecision = createValidSampleAppData();
+    badDecision.cards[0]!.renewalReviews = [
+      {
+        id: 'rev-bad',
+        cycleYear: 2026,
+        anniversaryDate: '2026-03-15',
+        annualFee: 695,
+        decision: 'upgrade' as unknown as 'keep',
+      },
+    ];
+    expect(validateAppDataBackup(JSON.stringify(badDecision)).ok).toBe(false);
+
+    // Invalid retentionOffer deadline
+    const badDeadline = createValidSampleAppData();
+    badDeadline.cards[0]!.renewalReviews = [
+      {
+        id: 'rev-bad-deadline',
+        cycleYear: 2026,
+        anniversaryDate: '2026-03-15',
+        annualFee: 695,
+        decision: 'keep',
+        retentionOffer: {
+          summary: 'Offer',
+          deadline: '2026-02-30',
+        },
+      },
+    ];
+    expect(validateAppDataBackup(JSON.stringify(badDeadline)).ok).toBe(false);
+  });
 });

@@ -111,7 +111,7 @@ function toUtcDayNumber(date: CalendarDate): number {
   return Math.floor(Date.UTC(date.year, date.month - 1, date.day) / MS_PER_DAY);
 }
 
-function addDays(date: CalendarDate, deltaDays: number): CalendarDate {
+export function addCalendarDays(date: CalendarDate, deltaDays: number): CalendarDate {
   const shifted = new Date(Date.UTC(date.year, date.month - 1, date.day + deltaDays));
   return {
     year: shifted.getUTCFullYear(),
@@ -146,7 +146,7 @@ export function calculateDaysRemaining(targetDate: string, today: DateInput = ne
  * Resolves a `MM-DD` anniversary within a specific calendar year, clamping `02-29`
  * to `02-28` in non-leap years so consecutive cardmember years tile without gaps.
  */
-function resolveAnniversaryInYear(year: number, month: number, day: number): CalendarDate {
+export function resolveAnniversaryInYear(year: number, month: number, day: number): CalendarDate {
   return {
     year,
     month,
@@ -226,10 +226,10 @@ export function calculateBenefitCycle(
       if (diffCalendarDays(anniversaryThisYear, current) >= 0) {
         start = anniversaryThisYear;
         const nextAnniversary = resolveAnniversaryInYear(current.year + 1, month, day);
-        end = addDays(nextAnniversary, -1);
+        end = addCalendarDays(nextAnniversary, -1);
       } else {
         start = resolveAnniversaryInYear(current.year - 1, month, day);
-        end = addDays(anniversaryThisYear, -1);
+        end = addCalendarDays(anniversaryThisYear, -1);
       }
 
       cycleKey = `CM-${formatCalendarDate(start)}`;

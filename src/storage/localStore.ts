@@ -7,6 +7,7 @@ import {
   type BenefitRecord,
   type BenefitRedemptionStatus,
   type Card,
+  type RenewalDecision,
   type Voucher,
   type VoucherStatus,
   type VoucherType,
@@ -71,6 +72,13 @@ const VALID_REDEMPTION_STATUSES: ReadonlySet<string> = new Set<BenefitRedemption
   'pending',
 ]);
 
+const VALID_RENEWAL_DECISIONS: ReadonlySet<string> = new Set<RenewalDecision>([
+  'keep',
+  'downgrade',
+  'cancel',
+  'undecided',
+]);
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -91,6 +99,38 @@ function isOptionalStringArray(value: unknown): value is string[] | undefined {
   return value === undefined || (Array.isArray(value) && value.every((item) => typeof item === 'string'));
 }
 
+function isValidRetentionOffer(value: unknown): boolean {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return (
+    typeof value.summary === 'string' &&
+    isOptionalNonNegativeFiniteNumber(value.bonusValue) &&
+    isOptionalNonNegativeFiniteNumber(value.minSpend) &&
+    isOptionalString(value.deadline)
+  );
+}
+
+function isValidRenewalReview(value: unknown): boolean {
+  if (!isPlainObject(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.cycleYear === 'number' &&
+    Number.isInteger(value.cycleYear) &&
+    typeof value.anniversaryDate === 'string' &&
+    typeof value.annualFee === 'number' &&
+    Number.isFinite(value.annualFee) &&
+    value.annualFee >= 0 &&
+    typeof value.decision === 'string' &&
+    VALID_RENEWAL_DECISIONS.has(value.decision) &&
+    isOptionalString(value.decidedAt) &&
+    (value.retentionOffer === undefined || isValidRetentionOffer(value.retentionOffer)) &&
+    isOptionalString(value.note)
+  );
+}
+
 function isValidCard(value: unknown): value is Card {
   if (!isPlainObject(value)) {
     return false;
@@ -106,7 +146,9 @@ function isValidCard(value: unknown): value is Card {
     typeof value.archived === 'boolean' &&
     typeof value.createdAt === 'string' &&
     isOptionalString(value.presetId) &&
-    isOptionalStringArray(value.dismissedPresetBenefitIds)
+    isOptionalStringArray(value.dismissedPresetBenefitIds) &&
+    (value.renewalReviews === undefined ||
+      (Array.isArray(value.renewalReviews) && value.renewalReviews.every(isValidRenewalReview)))
   );
 }
 

@@ -19,6 +19,9 @@ import {
   type BenefitRedemptionEntry,
   type BenefitRedemptionStatus,
   type Card,
+  type RenewalDecision,
+  type RenewalReview,
+  type RetentionOffer,
   type Voucher,
   type VoucherStatus,
   type VoucherType,
@@ -73,6 +76,13 @@ const VALID_VOUCHER_STATUSES: ReadonlySet<string> = new Set<VoucherStatus>([
 const VALID_REDEMPTION_STATUSES: ReadonlySet<string> = new Set<BenefitRedemptionStatus>([
   'posted',
   'pending',
+]);
+
+const VALID_RENEWAL_DECISIONS: ReadonlySet<string> = new Set<RenewalDecision>([
+  'keep',
+  'downgrade',
+  'cancel',
+  'undecided',
 ]);
 
 const MAX_REPORTED_ERRORS = 12;
@@ -147,6 +157,35 @@ export function toCanonicalAppData(data: AppData): AppData {
     ...(card.presetId !== undefined ? { presetId: card.presetId } : {}),
     ...(card.dismissedPresetBenefitIds && card.dismissedPresetBenefitIds.length > 0
       ? { dismissedPresetBenefitIds: [...card.dismissedPresetBenefitIds] }
+      : {}),
+    ...(card.renewalReviews && card.renewalReviews.length > 0
+      ? {
+          renewalReviews: card.renewalReviews.map((review) => ({
+            id: review.id,
+            cycleYear: review.cycleYear,
+            anniversaryDate: review.anniversaryDate,
+            annualFee: review.annualFee,
+            decision: review.decision,
+            ...(review.decidedAt !== undefined ? { decidedAt: review.decidedAt } : {}),
+            ...(review.retentionOffer !== undefined
+              ? {
+                  retentionOffer: {
+                    summary: review.retentionOffer.summary,
+                    ...(review.retentionOffer.bonusValue !== undefined
+                      ? { bonusValue: review.retentionOffer.bonusValue }
+                      : {}),
+                    ...(review.retentionOffer.minSpend !== undefined
+                      ? { minSpend: review.retentionOffer.minSpend }
+                      : {}),
+                    ...(review.retentionOffer.deadline !== undefined
+                      ? { deadline: review.retentionOffer.deadline }
+                      : {}),
+                  },
+                }
+              : {}),
+            ...(review.note !== undefined ? { note: review.note } : {}),
+          })),
+        }
       : {}),
   }));
 
@@ -380,6 +419,167 @@ export function validateAppDataBackup(
       continue;
     }
 
+    let normalizedRenewalReviews: RenewalReview[] | undefined;
+    if (item.renewalReviews !== undefined) {
+      if (!Array.isArray(item.renewalReviews)) {
+        pushError(errors, `cards[${i}].renewalReviews 若存在必须是数组。`);
+        continue;
+      }
+      const reviewIds = new Set<string>();
+      const validReviews: RenewalReview[] = [];
+      let reviewsValid = true;
+      for (let r = 0; r < item.renewalReviews.length; r += 1) {
+        const rawReview = item.renewalReviews[r];
+        if (!isPlainObject(rawReview)) {
+          pushError(errors, `cards[${i}].renewalReviews[${r}] 必须是对象。`);
+          reviewsValid = false;
+          continue;
+        }
+        if (!isNonEmptyString(rawReview.id)) {
+          pushError(errors, `cards[${i}].renewalReviews[${r}].id 必须是非空字符串。`);
+          reviewsValid = false;
+          continue;
+        }
+        if (reviewIds.has(rawReview.id)) {
+          pushError(errors, `cards[${i}].renewalReviews[${r}].id ("${rawReview.id}") 存在重复。`);
+          reviewsValid = false;
+          continue;
+        }
+        if (
+          typeof rawReview.cycleYear !== 'number' ||
+          !Number.isInteger(rawReview.cycleYear) ||
+          rawReview.cycleYear < 1900 ||
+          rawReview.cycleYear > 9999
+        ) {
+          pushError(errors, `cards[${i}].renewalReviews[${r}].cycleYear 必须是合法年份整数。`);
+          reviewsValid = false;
+          continue;
+        }
+        if (typeof rawReview.anniversaryDate !== 'string') {
+          pushError(
+            errors,
+            `cards[${i}].renewalReviews[${r}].anniversaryDate 必须是 YYYY-MM-DD 字符串。`,
+          );
+          reviewsValid = false;
+          continue;
+        }
+        try {
+          parseDateInput(rawReview.anniversaryDate);
+        } catch {
+          pushError(
+            errors,
+            `cards[${i}].renewalReviews[${r}].anniversaryDate ("${rawReview.anniversaryDate}") 不是合法的 YYYY-MM-DD 日期。`,
+          );
+          reviewsValid = false;
+          continue;
+        }
+        if (!isNonNegativeFiniteNumber(rawReview.annualFee)) {
+          pushError(errors, `cards[${i}].renewalReviews[${r}].annualFee 必须是大于等于 0 的数字。`);
+          reviewsValid = false;
+          continue;
+        }
+        if (typeof rawReview.decision !== 'string' || !VALID_RENEWAL_DECISIONS.has(rawReview.decision)) {
+          pushError(
+            errors,
+            `cards[${i}].renewalReviews[${r}].decision ("${String(rawReview.decision)}") 不是受支持的续费决策。`,
+          );
+          reviewsValid = false;
+          continue;
+        }
+        if (rawReview.decidedAt !== undefined && !isValidIsoTimestamp(rawReview.decidedAt)) {
+          pushError(
+            errors,
+            `cards[${i}].renewalReviews[${r}].decidedAt 若存在必须是合法的 ISO 时间字符串。`,
+          );
+          reviewsValid = false;
+          continue;
+        }
+        if (!isOptionalString(rawReview.note)) {
+          pushError(errors, `cards[${i}].renewalReviews[${r}].note 若存在必须是字符串。`);
+          reviewsValid = false;
+          continue;
+        }
+
+        let normalizedOffer: RetentionOffer | undefined;
+        if (rawReview.retentionOffer !== undefined) {
+          const rawOffer = rawReview.retentionOffer;
+          if (!isPlainObject(rawOffer)) {
+            pushError(errors, `cards[${i}].renewalReviews[${r}].retentionOffer 若存在必须是对象。`);
+            reviewsValid = false;
+            continue;
+          }
+          if (!isNonEmptyString(rawOffer.summary)) {
+            pushError(
+              errors,
+              `cards[${i}].renewalReviews[${r}].retentionOffer.summary 必须是非空字符串。`,
+            );
+            reviewsValid = false;
+            continue;
+          }
+          if (!isOptionalNonNegativeFiniteNumber(rawOffer.bonusValue)) {
+            pushError(
+              errors,
+              `cards[${i}].renewalReviews[${r}].retentionOffer.bonusValue 若存在必须是大于等于 0 的数字。`,
+            );
+            reviewsValid = false;
+            continue;
+          }
+          if (!isOptionalNonNegativeFiniteNumber(rawOffer.minSpend)) {
+            pushError(
+              errors,
+              `cards[${i}].renewalReviews[${r}].retentionOffer.minSpend 若存在必须是大于等于 0 的数字。`,
+            );
+            reviewsValid = false;
+            continue;
+          }
+          if (rawOffer.deadline !== undefined) {
+            if (typeof rawOffer.deadline !== 'string') {
+              pushError(
+                errors,
+                `cards[${i}].renewalReviews[${r}].retentionOffer.deadline 若存在必须是 YYYY-MM-DD 字符串。`,
+              );
+              reviewsValid = false;
+              continue;
+            }
+            try {
+              parseDateInput(rawOffer.deadline);
+            } catch {
+              pushError(
+                errors,
+                `cards[${i}].renewalReviews[${r}].retentionOffer.deadline ("${rawOffer.deadline}") 不是合法的 YYYY-MM-DD 日期。`,
+              );
+              reviewsValid = false;
+              continue;
+            }
+          }
+          normalizedOffer = {
+            summary: rawOffer.summary,
+            ...(rawOffer.bonusValue !== undefined ? { bonusValue: rawOffer.bonusValue } : {}),
+            ...(rawOffer.minSpend !== undefined ? { minSpend: rawOffer.minSpend } : {}),
+            ...(rawOffer.deadline !== undefined ? { deadline: rawOffer.deadline } : {}),
+          };
+        }
+
+        reviewIds.add(rawReview.id);
+        validReviews.push({
+          id: rawReview.id,
+          cycleYear: rawReview.cycleYear,
+          anniversaryDate: rawReview.anniversaryDate,
+          annualFee: rawReview.annualFee,
+          decision: rawReview.decision as RenewalDecision,
+          ...(rawReview.decidedAt !== undefined ? { decidedAt: rawReview.decidedAt } : {}),
+          ...(normalizedOffer !== undefined ? { retentionOffer: normalizedOffer } : {}),
+          ...(rawReview.note !== undefined ? { note: rawReview.note } : {}),
+        });
+      }
+      if (!reviewsValid) {
+        continue;
+      }
+      if (validReviews.length > 0) {
+        normalizedRenewalReviews = validReviews;
+      }
+    }
+
     cardIds.add(item.id);
     cards.push({
       id: item.id,
@@ -395,6 +595,7 @@ export function validateAppDataBackup(
       ...(item.dismissedPresetBenefitIds && item.dismissedPresetBenefitIds.length > 0
         ? { dismissedPresetBenefitIds: [...item.dismissedPresetBenefitIds] }
         : {}),
+      ...(normalizedRenewalReviews !== undefined ? { renewalReviews: normalizedRenewalReviews } : {}),
     });
   }
 

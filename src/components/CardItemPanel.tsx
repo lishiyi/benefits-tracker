@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Archive,
   ArchiveRestore,
+  CalendarClock,
   CalendarDays,
   Check,
   CheckCircle2,
@@ -9,6 +10,7 @@ import {
   ChevronUp,
   Clock,
   FastForward,
+  Gift,
   Hourglass,
   Pencil,
   Plus,
@@ -24,6 +26,7 @@ import {
   type BenefitRadarItem,
   type ValuationMode,
 } from '../engine/dashboardEngine';
+import type { CardRenewalEvaluation } from '../engine/renewalEngine';
 import type { Benefit, Card, UrgencyLevel } from '../types/models';
 import { getBenefitCategoryMeta } from '../utils/benefitCategories';
 import {
@@ -32,13 +35,19 @@ import {
   formatMoney,
   formatShortDate,
 } from '../utils/formatters';
+import {
+  formatRenewalDecisionLabel,
+  getRenewalDecisionBadgeClass,
+} from './RenewalReviewModal';
 
 interface CardItemPanelProps {
   item: CardPortfolioItem;
   valuationMode?: ValuationMode;
+  renewalEvaluation?: CardRenewalEvaluation | null;
   expanded: boolean;
   onToggleExpand: () => void;
   onEditCard: (card: Card) => void;
+  onOpenRenewalReview?: (card: Card) => void;
   onToggleArchive: (card: Card) => void;
   onDeleteCard: (card: Card, benefitCount: number) => void;
   onAddBenefit: (card: Card) => void;
@@ -67,9 +76,11 @@ function getUrgencyBadgeClass(urgency: UrgencyLevel): string {
 export function CardItemPanel({
   item,
   valuationMode = 'face',
+  renewalEvaluation,
   expanded,
   onToggleExpand,
   onEditCard,
+  onOpenRenewalReview,
   onToggleArchive,
   onDeleteCard,
   onAddBenefit,
@@ -145,6 +156,18 @@ export function CardItemPanel({
                 <CalendarDays className="h-3.5 w-3.5 text-white/75" aria-hidden="true" />
                 {anniversaryLabel}（{card.anniversaryDate}）
               </span>
+              {!card.archived && renewalEvaluation?.phase === 'grace-window' && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/90 px-2 py-0.5 text-[10px] font-semibold text-white tabular-nums">
+                  {renewalEvaluation.graceDaysRemaining === 0
+                    ? '退费窗口最后 1 天'
+                    : `退费窗口剩 ${renewalEvaluation.graceDaysRemaining} 天`}
+                </span>
+              )}
+              {!card.archived && renewalEvaluation?.phase === 'upcoming' && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/90 px-2 py-0.5 text-[10px] font-semibold text-slate-950 tabular-nums">
+                  年费倒计时 {renewalEvaluation.daysUntilAnniversary} 天
+                </span>
+              )}
             </div>
           </div>
 
@@ -241,6 +264,68 @@ export function CardItemPanel({
             style={{ width: `${roi.progressPercent}%` }}
           />
         </div>
+
+        {/* Annual Fee Renewal Checkup & Retention Entry */}
+        {roi.annualFee > 0 && card.anniversaryDate && onOpenRenewalReview && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800/80">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
+              {renewalEvaluation?.currentReview &&
+              renewalEvaluation.currentReview.decision !== 'undecided' ? (
+                <>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-semibold ${getRenewalDecisionBadgeClass(
+                      renewalEvaluation.currentReview.decision,
+                    )}`}
+                  >
+                    {renewalEvaluation.cycleYear} 年：
+                    {formatRenewalDecisionLabel(renewalEvaluation.currentReview.decision)}
+                  </span>
+                  {renewalEvaluation.currentReview.retentionOffer && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                      <Gift className="h-3 w-3" aria-hidden="true" />
+                      含 Retention
+                    </span>
+                  )}
+                </>
+              ) : renewalEvaluation?.needsAttention ? (
+                <span
+                  className={`font-medium ${
+                    renewalEvaluation.phase === 'grace-window'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {renewalEvaluation.phase === 'grace-window'
+                    ? '年费已出账 · 30 天退费窗口内建议体检'
+                    : '年费即将出账 · 可提前评估或询问 Retention'}
+                </span>
+              ) : (card.renewalReviews?.length ?? 0) > 0 ? (
+                <span className="text-slate-500 dark:text-slate-400">
+                  已记录 {card.renewalReviews!.length} 条历年续费 / Retention 记录
+                </span>
+              ) : (
+                <span className="text-slate-500 dark:text-slate-400">
+                  查看过去 12 个月收益与 Retention 记录
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onOpenRenewalReview(card)}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                renewalEvaluation?.needsAttention
+                  ? renewalEvaluation.phase === 'grace-window'
+                    ? 'bg-rose-600 text-white hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400'
+                    : 'bg-amber-500 text-white hover:bg-amber-600 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300'
+                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+              续费体检
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Expand / Collapse Footer Bar */}
