@@ -202,6 +202,7 @@ const URGENCY_SECTIONS: readonly UrgencySectionConfig[] = [
 export function DashboardView() {
   const {
     data,
+    todayIso,
     isDemoDataLoaded,
     valuationMode,
     setValuationMode,
@@ -238,14 +239,14 @@ export function DashboardView() {
 
   const snapshot = useMemo(
     () =>
-      buildDashboardSnapshot(data, new Date(), {
+      buildDashboardSnapshot(data, todayIso, {
         cardId: selectedCardId,
         status: statusFilter,
         category: selectedCategory,
         valuationMode,
         hideZeroValued,
       }),
-    [data, selectedCardId, statusFilter, selectedCategory, valuationMode, hideZeroValued],
+    [data, todayIso, selectedCardId, statusFilter, selectedCategory, valuationMode, hideZeroValued],
   );
 
   // Reset card filter if selected card was removed/cleared.
@@ -255,20 +256,20 @@ export function DashboardView() {
       : 'all';
 
   const pendingRenewals = useMemo(() => {
-    const allInWindow = evaluateCardRenewals(data, new Date(), valuationMode);
+    const allInWindow = evaluateCardRenewals(data, todayIso, valuationMode);
     return allInWindow.filter(
       (item) =>
         item.needsAttention &&
         (effectiveCardId === 'all' || item.card.id === effectiveCardId),
     );
-  }, [data, valuationMode, effectiveCardId]);
+  }, [data, todayIso, valuationMode, effectiveCardId]);
 
   const activeRenewalEvaluation = useMemo(() => {
     if (!renewalModalCardId) return null;
     const card = data.cards.find((c) => c.id === renewalModalCardId);
     if (!card) return null;
-    return evaluateCardRenewal(card, data, new Date(), valuationMode);
-  }, [renewalModalCardId, data, valuationMode]);
+    return evaluateCardRenewal(card, data, todayIso, valuationMode);
+  }, [renewalModalCardId, data, todayIso, valuationMode]);
 
   const isFilteredByCardOrCategory =
     effectiveCardId !== 'all' || selectedCategory !== 'all';

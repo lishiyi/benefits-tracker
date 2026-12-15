@@ -7,10 +7,11 @@ import {
   parseAnniversaryDate,
   parseDateInput,
   resolveAnniversaryInYear,
+  toLocalCalendarDateIso,
   type CalendarDate,
   type DateInput,
 } from './cycleEngine';
-import { resolveBenefitRecordBreakdown } from './dashboardEngine';
+import { getRecordLocalActivityDate, resolveBenefitRecordBreakdown } from './dashboardEngine';
 import {
   getEffectiveBenefitRemaining,
   getEffectiveBenefitUsed,
@@ -113,19 +114,6 @@ const SEMI_ANNUAL_KEY_RE = /^(\d{4})-H([1-2])$/;
 const ANNUAL_KEY_RE = /^(\d{4})$/;
 const CARDMEMBER_KEY_RE = /^CM-(\d{4}-\d{2}-\d{2})$/;
 
-function extractIsoDate(value?: string): string | undefined {
-  if (!value || value.length < 10) {
-    return undefined;
-  }
-  const candidate = value.slice(0, 10);
-  try {
-    parseDateInput(candidate);
-    return candidate;
-  } catch {
-    return undefined;
-  }
-}
-
 function getCycleDateRange(
   cycleKey: string,
   anniversaryDate?: string,
@@ -199,17 +187,8 @@ function getCycleDateRange(
   return null;
 }
 
-function getLatestRecordActivityDate(record: BenefitRecord): string | undefined {
-  let latest = extractIsoDate(record.updatedAt) ?? extractIsoDate(record.spentDate);
-  if (record.entries && record.entries.length > 0) {
-    for (const entry of record.entries) {
-      const candidate = extractIsoDate(entry.updatedAt) ?? extractIsoDate(entry.spentDate);
-      if (candidate && (!latest || candidate > latest)) {
-        latest = candidate;
-      }
-    }
-  }
-  return latest;
+export function getLatestRecordActivityDate(record: BenefitRecord): string | undefined {
+  return getRecordLocalActivityDate(record);
 }
 
 /**
@@ -379,7 +358,7 @@ export function evaluateCardRenewal(
     if (voucher.cardId !== card.id) {
       continue;
     }
-    const expDate = extractIsoDate(voucher.expirationDate);
+    const expDate = toLocalCalendarDateIso(voucher.expirationDate);
     if (voucher.status === 'used') {
       if (!expDate || expDate >= lookbackStartIso) {
         faceVoucherRedeemed += getEffectiveVoucherValue(voucher, 'face');

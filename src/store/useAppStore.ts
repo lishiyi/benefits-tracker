@@ -16,8 +16,11 @@ import { createDemoAppData } from '../data/demoData';
 import {
   calculateDaysRemaining,
   formatCalendarDate,
+  getLocalTodayIso,
   parseDateInput,
+  toLocalCalendarDateIso,
 } from '../engine/cycleEngine';
+import { useTodayIso } from '../hooks/useTodayIso';
 import {
   syncAppDataWithPresets,
   type PresetSyncResult,
@@ -339,7 +342,8 @@ function buildRecordFromEntries(
   for (const entry of entries) {
     if ((entry.status ?? 'posted') === 'pending' && entry.amount > 0) {
       hasPending = true;
-      const candidate = entry.spentDate ?? entry.updatedAt?.slice(0, 10);
+      const candidate =
+        toLocalCalendarDateIso(entry.spentDate) ?? toLocalCalendarDateIso(entry.updatedAt);
       if (candidate && (!oldestPendingDate || candidate < oldestPendingDate)) {
         oldestPendingDate = candidate;
       }
@@ -416,7 +420,9 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
       if (entryStatus === 'pending' || hasExistingLedgerOrPending) {
         const entries = extractRecordEntries(existing);
         const spentDate =
-          action.spentDate?.trim() || formatCalendarDate(parseDateInput(action.now.slice(0, 10)));
+          toLocalCalendarDateIso(action.spentDate) ??
+          toLocalCalendarDateIso(action.now) ??
+          getLocalTodayIso();
         entries.push({
           amount: delta,
           status: entryStatus,
@@ -1149,6 +1155,8 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
 
 export interface AppStoreContextValue {
   data: AppData;
+  /** Reactive local calendar date (`YYYY-MM-DD`), auto-refreshed across local midnight & foreground resume. */
+  todayIso: string;
   loadStatus: LoadAppDataResult['status'];
   isReadOnly: boolean;
   detectedSchemaVersion?: number;
@@ -1211,6 +1219,7 @@ function initializeState(): AppStoreState {
 
 export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(appStoreReducer, undefined, initializeState);
+  const todayIso = useTodayIso();
   const [valuationMode, setValuationModeState] = useState<ValuationMode>(() => readValuationMode());
   const [lastPresetSyncResult, setLastPresetSyncResult] = useState<PresetSyncResult | null>(null);
   const isFirstRender = useRef(true);
@@ -1249,12 +1258,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     if (state.loadStatus === 'future-version') {
       return;
     }
-    const todayIso = formatCalendarDate(parseDateInput(new Date()));
     const { expiredIds } = expireOverdueVouchers(state.data.vouchers, todayIso);
     if (expiredIds.length > 0) {
       dispatch({ type: 'SYNC_EXPIRED_VOUCHERS', todayIso });
     }
-  }, [state.data.vouchers, state.loadStatus]);
+  }, [state.data.vouchers, state.loadStatus, todayIso]);
 
   // Persist every state change to localStorage automatically.
   useEffect(() => {
@@ -1749,6 +1757,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AppStoreContextValue>(
     () => ({
       data: state.data,
+      todayIso,
       loadStatus: state.loadStatus,
       isReadOnly,
       detectedSchemaVersion: state.detectedSchemaVersion,
@@ -1786,6 +1795,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }),
     [
       state.data,
+      todayIso,
       state.loadStatus,
       isReadOnly,
       state.detectedSchemaVersion,

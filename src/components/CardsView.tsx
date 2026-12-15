@@ -31,6 +31,7 @@ type DeleteTarget =
 export function CardsView() {
   const {
     data,
+    todayIso,
     valuationMode,
     setValuationMode,
     addCardWithBenefits,
@@ -68,24 +69,23 @@ export function CardsView() {
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 
   const portfolio = useMemo(
-    () => buildCardsPortfolio(data, new Date(), valuationMode),
-    [data, valuationMode],
+    () => buildCardsPortfolio(data, todayIso, valuationMode),
+    [data, todayIso, valuationMode],
   );
   const hasCustomValuation = useMemo(() => hasAnyCustomPersonalValuation(data), [data]);
 
   const renewalEvaluationMap = useMemo(() => {
     const map = new Map<string, CardRenewalEvaluation>();
-    const today = new Date();
     for (const card of data.cards) {
       if (card.annualFee > 0 && card.anniversaryDate) {
-        const evaluation = evaluateCardRenewal(card, data, today, valuationMode);
+        const evaluation = evaluateCardRenewal(card, data, todayIso, valuationMode);
         if (evaluation) {
           map.set(card.id, evaluation);
         }
       }
     }
     return map;
-  }, [data, valuationMode]);
+  }, [data, todayIso, valuationMode]);
 
   const activeRenewalEvaluation = renewalModalCardId
     ? (renewalEvaluationMap.get(renewalModalCardId) ?? null)

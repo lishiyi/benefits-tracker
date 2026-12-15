@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   evaluateCardRenewal,
   evaluateCardRenewals,
+  getLatestRecordActivityDate,
   resolveRenewalWindow,
 } from './renewalEngine';
 import {
@@ -300,5 +301,99 @@ describe('renewalEngine — ROI checkup & resolution filtering', () => {
     // Home radar unresolved list should exclude decidedCard.
     const unresolved = results.filter((r) => r.needsAttention);
     expect(unresolved.map((r) => r.card.id)).toEqual(['card-pending']);
+  });
+});
+
+function withSimulatedUtcOffsetHours<T>(offsetHours: number, run: () => T): T {
+  const offsetMs = offsetHours * 60 * 60 * 1000;
+  vi.spyOn(Date.prototype, 'getFullYear').mockImplementation(function (this: Date) {
+    return new Date(this.getTime() + offsetMs).getUTCFullYear();
+  });
+  vi.spyOn(Date.prototype, 'getMonth').mockImplementation(function (this: Date) {
+    return new Date(this.getTime() + offsetMs).getUTCMonth();
+  });
+  vi.spyOn(Date.prototype, 'getDate').mockImplementation(function (this: Date) {
+    return new Date(this.getTime() + offsetMs).getUTCDate();
+  });
+  try {
+    return run();
+  } finally {
+    vi.restoreAllMocks();
+  }
+}
+
+describe('renewalEngine — local calendar activity date invariants', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('resolves getLatestRecordActivityDate in local calendar time when falling back to updatedAt', () => {
+    const record: BenefitRecord = {
+      benefitId: 'ben-year-end',
+      cycleKey: 'CM-2026-01-15',
+      usedAmount: 200,
+      skipped: false,
+      updatedAt: '2027-01-01T05:00:00.000Z', // 2026-12-31 21:00 in UTC-8
+    };
+
+    withSimulatedUtcOffsetHours(-8, () => {
+      expect(getLatestRecordActivityDate(record)).toBe('2026-12-31');
+    });
+  });
+
+  it('prefers explicit business spentDate over updatedAt and keeps year-end boundary records inside lookback', () => {
+    const card = createCard({
+      id: 'card-year-end',
+      annualFee: 500,
+      anniversaryDate: '01-15',
+    });
+    const benefit: Benefit = {
+      id: 'ben-annual',
+      cardId: card.id,
+      title: 'Annual Travel Credit',
+      category: 'travel',
+      amount: 300,
+      currency: 'USD',
+      frequency: 'annual-cardmember',
+    };
+
+    const recordWithExplicitSpentDate: BenefitRecord = {
+      benefitId: benefit.id,
+      cycleKey: 'CM-2025-01-15',
+      usedAmount: 150,
+      status: 'posted',
+      entries: [
+        {
+          amount: 150,
+          status: 'posted',
+          spentDate: '2026-12-31',
+          updatedAt: '2027-01-04T15:00:00.000Z',
+        },
+      ],
+      skipped: false,
+      updatedAt: '2027-01-04T15:00:00.000Z',
+    };
+    expect(getLatestRecordActivityDate(recordWithExplicitSpentDate)).toBe('2026-12-31');
+
+    // Boundary-overlapping cycle (CM-2025-01-15 starts before 2025-12-31 lookback start)
+    // with only a UTC-next-year updatedAt timestamp at local 2026-12-31 21:00 (UTC-8).
+    const state = createAppData({
+      cards: [card],
+      benefits: [benefit],
+      benefitRecords: {
+        [makeBenefitRecordKey(benefit.id, 'CM-2025-01-15')]: {
+          benefitId: benefit.id,
+          cycleKey: 'CM-2025-01-15',
+          usedAmount: 200,
+          skipped: false,
+          updatedAt: '2027-01-01T05:00:00.000Z',
+        },
+      },
+    });
+
+    withSimulatedUtcOffsetHours(-8, () => {
+      const evaluation = evaluateCardRenewal(card, state, '2026-12-31', 'face')!;
+      expect(evaluation.metrics.benefitRedeemedTotal).toBe(200);
+    });
   });
 });

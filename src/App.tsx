@@ -37,6 +37,7 @@ function loadInitialDarkMode(): boolean {
 function CardPerkWorkspace() {
   const {
     data,
+    todayIso,
     loadStatus,
     isReadOnly,
     detectedSchemaVersion,
@@ -116,8 +117,8 @@ function CardPerkWorkspace() {
   }, [isDark]);
 
   const urgentBadgeCount = useMemo(
-    () => buildDashboardSnapshot(data, new Date()).kpi.urgentItemCount,
-    [data],
+    () => buildDashboardSnapshot(data, todayIso).kpi.urgentItemCount,
+    [data, todayIso],
   );
 
   const handleApplyUpdate = () => {

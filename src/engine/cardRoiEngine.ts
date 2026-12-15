@@ -10,6 +10,7 @@ import {
 } from './cycleEngine';
 import {
   buildBenefitRadarItem,
+  isRecordInYear,
   resolveBenefitRecordBreakdown,
   type BenefitRadarItem,
 } from './dashboardEngine';
@@ -82,17 +83,6 @@ export interface CardsPortfolioSnapshot {
   archivedCards: CardPortfolioItem[];
   totalActiveAnnualFee: number;
   totalActiveRedeemed: number;
-}
-
-function isRecordInYear(record: BenefitRecord, currentYear: number): boolean {
-  const yearStr = String(currentYear);
-  if (record.cycleKey.startsWith(yearStr)) {
-    return true;
-  }
-  if (record.cycleKey.startsWith('CM-') && record.updatedAt.startsWith(yearStr)) {
-    return true;
-  }
-  return false;
 }
 
 export function getCyclesPerYear(frequency: BenefitFrequency): number {

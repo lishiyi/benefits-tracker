@@ -55,6 +55,43 @@ export function formatCalendarDate(date: CalendarDate): string {
 }
 
 /**
+ * Returns the current local calendar date in `YYYY-MM-DD` format.
+ * Never truncates a UTC ISO timestamp.
+ */
+export function getLocalTodayIso(now: Date = new Date()): string {
+  return formatCalendarDate(parseDateInput(now));
+}
+
+/**
+ * Normalizes a business calendar date (`YYYY-MM-DD`) or ISO timestamp string into a local `YYYY-MM-DD` date.
+ * - Pure `YYYY-MM-DD` strings are validated as calendar dates and returned verbatim (no timezone shift).
+ * - Full timestamps (e.g. `2027-01-01T05:00:00.000Z`) are parsed via `new Date(...)` and formatted
+ *   using local calendar components (`getFullYear` / `getMonth` / `getDate`) so negative timezones
+ *   never shift late-evening activity into the next day or year.
+ */
+export function toLocalCalendarDateIso(value?: string): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  if (ISO_DATE_RE.test(trimmed)) {
+    try {
+      return formatCalendarDate(parseDateInput(trimmed));
+    } catch {
+      return undefined;
+    }
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return undefined;
+  }
+  return formatCalendarDate(parseDateInput(parsed));
+}
+
+/**
  * Parses either a `YYYY-MM-DD` string or a `Date` instance into a timezone-independent `CalendarDate`.
  * For `Date` objects, local calendar components (`getFullYear`, `getMonth`, `getDate`) are extracted.
  */

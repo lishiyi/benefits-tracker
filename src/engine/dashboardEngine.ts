@@ -2,8 +2,10 @@ import {
   calculateBenefitCycle,
   calculateDaysRemaining,
   diffCalendarDays,
+  formatCalendarDate,
   getUrgencyLevel,
   parseDateInput,
+  toLocalCalendarDateIso,
   type BenefitCycleInfo,
   type DateInput,
 } from './cycleEngine';
@@ -231,17 +233,28 @@ function comparePendingItems(a: BenefitRadarItem, b: BenefitRadarItem): number {
   return a.benefit.title.localeCompare(b.benefit.title);
 }
 
-function extractIsoDate(value?: string): string | undefined {
-  if (!value || value.length < 10) {
-    return undefined;
+/**
+ * Resolves the latest local calendar activity date (`YYYY-MM-DD`) for a `BenefitRecord`.
+ * Always prefers explicit local business dates (`spentDate`) over timestamp fallbacks (`updatedAt`).
+ */
+export function getRecordLocalActivityDate(record: BenefitRecord): string | undefined {
+  let latest: string | undefined;
+
+  if (record.entries && record.entries.length > 0) {
+    for (const entry of record.entries) {
+      const candidate =
+        toLocalCalendarDateIso(entry.spentDate) ?? toLocalCalendarDateIso(entry.updatedAt);
+      if (candidate && (!latest || candidate > latest)) {
+        latest = candidate;
+      }
+    }
   }
-  const candidate = value.slice(0, 10);
-  try {
-    parseDateInput(candidate);
-    return candidate;
-  } catch {
-    return undefined;
+
+  if (latest) {
+    return latest;
   }
+
+  return toLocalCalendarDateIso(record.spentDate) ?? toLocalCalendarDateIso(record.updatedAt);
 }
 
 /**
@@ -278,10 +291,10 @@ export function resolveBenefitRecordBreakdown(
       if (entryStatus === 'pending') {
         pendingAmount += amount;
         const spentDate =
-          extractIsoDate(entry.spentDate) ??
-          extractIsoDate(record.spentDate) ??
-          extractIsoDate(entry.updatedAt) ??
-          extractIsoDate(record.updatedAt);
+          toLocalCalendarDateIso(entry.spentDate) ??
+          toLocalCalendarDateIso(record.spentDate) ??
+          toLocalCalendarDateIso(entry.updatedAt) ??
+          toLocalCalendarDateIso(record.updatedAt);
         if (spentDate && (!oldestPendingDate || spentDate < oldestPendingDate)) {
           oldestPendingDate = spentDate;
         }
@@ -296,7 +309,8 @@ export function resolveBenefitRecordBreakdown(
     const recordStatus = record.status ?? 'posted';
     if (recordStatus === 'pending' && totalUsed > 0) {
       pendingAmount = totalUsed;
-      oldestPendingDate = extractIsoDate(record.spentDate) ?? extractIsoDate(record.updatedAt);
+      oldestPendingDate =
+        toLocalCalendarDateIso(record.spentDate) ?? toLocalCalendarDateIso(record.updatedAt);
     } else {
       postedAmount = totalUsed;
     }
@@ -403,14 +417,16 @@ export function buildBenefitRadarItem(
   };
 }
 
-function isRecordInYear(record: BenefitRecord, currentYear: number): boolean {
+export function isRecordInYear(record: BenefitRecord, currentYear: number): boolean {
   const yearStr = String(currentYear);
   if (record.cycleKey.startsWith(yearStr)) {
     return true;
   }
-  // For annual-cardmember cycles (CM-YYYY-MM-DD), attribute redemption to the year it was updated.
-  if (record.cycleKey.startsWith('CM-') && record.updatedAt.startsWith(yearStr)) {
-    return true;
+  // For annual-cardmember cycles (CM-YYYY-MM-DD), attribute redemption to its local calendar year
+  // (preferring explicit business `spentDate` over local-converted `updatedAt`).
+  if (record.cycleKey.startsWith('CM-')) {
+    const activityDate = getRecordLocalActivityDate(record);
+    return activityDate !== undefined && activityDate.startsWith(`${yearStr}-`);
   }
   return false;
 }
@@ -450,7 +466,7 @@ export function buildDashboardSnapshot(
 ): DashboardSnapshot {
   const parsedToday = parseDateInput(today);
   const currentYear = parsedToday.year;
-  const todayIso = `${String(parsedToday.year).padStart(4, '0')}-${String(parsedToday.month).padStart(2, '0')}-${String(parsedToday.day).padStart(2, '0')}`;
+  const todayIso = formatCalendarDate(parsedToday);
   const valuationMode: ValuationMode = filter.valuationMode ?? 'face';
   const hideZeroValued = filter.hideZeroValued ?? false;
   const hasCustomValuation = hasAnyCustomPersonalValuation(data);

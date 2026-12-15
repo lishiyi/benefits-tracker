@@ -1,12 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDemoAppData } from '../data/demoData';
 import {
   CURRENT_SCHEMA_VERSION,
   makeBenefitRecordKey,
   type AppData,
+  type BenefitRecord,
 } from '../types/models';
 import {
   buildDashboardSnapshot,
+  isRecordInYear,
   resolveBenefitRecordBreakdown,
 } from './dashboardEngine';
 
@@ -564,5 +566,84 @@ describe('buildDashboardSnapshot', () => {
     expect(personalSnap.pendingCreditItems[0]?.effectivePostedAmount).toBe(12);
     expect(personalSnap.pendingCreditItems[0]?.effectivePendingAmount).toBe(18);
     expect(personalSnap.pendingCreditItems[0]?.effectiveRemainingAmount).toBe(30);
+  });
+});
+
+function withSimulatedUtcOffsetHours<T>(offsetHours: number, run: () => T): T {
+  const offsetMs = offsetHours * 60 * 60 * 1000;
+  vi.spyOn(Date.prototype, 'getFullYear').mockImplementation(function (this: Date) {
+    return new Date(this.getTime() + offsetMs).getUTCFullYear();
+  });
+  vi.spyOn(Date.prototype, 'getMonth').mockImplementation(function (this: Date) {
+    return new Date(this.getTime() + offsetMs).getUTCMonth();
+  });
+  vi.spyOn(Date.prototype, 'getDate').mockImplementation(function (this: Date) {
+    return new Date(this.getTime() + offsetMs).getUTCDate();
+  });
+  try {
+    return run();
+  } finally {
+    vi.restoreAllMocks();
+  }
+}
+
+describe('dashboardEngine — local calendar date invariants (no UTC truncation)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('attributes CM-* year-end late-evening UTC+next-year timestamps to the local calendar year', () => {
+    // 2026-12-31 21:00 in UTC-8 corresponds to 2027-01-01T05:00:00.000Z in UTC.
+    const lateYearEndRecord: BenefitRecord = {
+      benefitId: 'ben-cm-travel',
+      cycleKey: 'CM-2026-06-01',
+      usedAmount: 300,
+      skipped: false,
+      updatedAt: '2027-01-01T05:00:00.000Z',
+    };
+
+    withSimulatedUtcOffsetHours(-8, () => {
+      expect(isRecordInYear(lateYearEndRecord, 2026)).toBe(true);
+      expect(isRecordInYear(lateYearEndRecord, 2027)).toBe(false);
+    });
+  });
+
+  it('prefers explicit business spentDate over later updatedAt when classifying CM-* records', () => {
+    const confirmedNextYearRecord: BenefitRecord = {
+      benefitId: 'ben-cm-travel',
+      cycleKey: 'CM-2026-06-01',
+      usedAmount: 300,
+      status: 'posted',
+      entries: [
+        {
+          amount: 300,
+          status: 'posted',
+          spentDate: '2026-12-31',
+          updatedAt: '2027-01-03T18:00:00.000Z',
+        },
+      ],
+      skipped: false,
+      updatedAt: '2027-01-03T18:00:00.000Z',
+    };
+
+    expect(isRecordInYear(confirmedNextYearRecord, 2026)).toBe(true);
+    expect(isRecordInYear(confirmedNextYearRecord, 2027)).toBe(false);
+  });
+
+  it('resolves pending fallback date from updatedAt in local calendar time instead of UTC slice', () => {
+    const pendingRecord: BenefitRecord = {
+      benefitId: 'ben-pending-tz',
+      cycleKey: '2026-12',
+      usedAmount: 25,
+      status: 'pending',
+      skipped: false,
+      updatedAt: '2027-01-01T05:00:00.000Z',
+    };
+
+    withSimulatedUtcOffsetHours(-8, () => {
+      const breakdown = resolveBenefitRecordBreakdown(pendingRecord, '2026-12-31');
+      expect(breakdown.oldestPendingDate).toBe('2026-12-31');
+      expect(breakdown.pendingDays).toBe(0);
+    });
   });
 });

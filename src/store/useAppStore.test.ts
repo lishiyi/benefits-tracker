@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDemoAppData } from '../data/demoData';
 import { makeBenefitRecordKey } from '../types/models';
 import { appStoreReducer, type AppStoreState } from './useAppStore';
@@ -476,6 +476,82 @@ describe('appStoreReducer', () => {
       payload: syncedPayload,
     });
     expect(manualResult.data.lastModified).toBe('2026-12-14T12:00:00.000Z');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('derives local calendar spentDate from UTC year-end timestamps in REDEEM_BENEFIT_PARTIAL and buildRecordFromEntries', () => {
+    const offsetMs = -8 * 60 * 60 * 1000;
+    vi.spyOn(Date.prototype, 'getFullYear').mockImplementation(function (this: Date) {
+      return new Date(this.getTime() + offsetMs).getUTCFullYear();
+    });
+    vi.spyOn(Date.prototype, 'getMonth').mockImplementation(function (this: Date) {
+      return new Date(this.getTime() + offsetMs).getUTCMonth();
+    });
+    vi.spyOn(Date.prototype, 'getDate').mockImplementation(function (this: Date) {
+      return new Date(this.getTime() + offsetMs).getUTCDate();
+    });
+
+    const state = createInitialState();
+    const key = makeBenefitRecordKey('demo-ben-rideshare', '2026-12');
+
+    // 2026-12-31 21:00 in UTC-8 -> 2027-01-01T05:00:00.000Z in UTC.
+    const afterPartial = appStoreReducer(state, {
+      type: 'REDEEM_BENEFIT_PARTIAL',
+      benefitId: 'demo-ben-rideshare',
+      cycleKey: '2026-12',
+      deltaAmount: 15,
+      status: 'pending',
+      now: '2027-01-01T05:00:00.000Z',
+    });
+
+    const record = afterPartial.data.benefitRecords[key];
+    expect(record?.spentDate).toBe('2026-12-31');
+    expect(record?.entries?.[0]?.spentDate).toBe('2026-12-31');
+
+    // Also verify buildRecordFromEntries fallback when an existing entry has no spentDate and only a UTC timestamp.
+    const withLegacyEntry: AppStoreState = {
+      ...afterPartial,
+      data: {
+        ...afterPartial.data,
+        benefitRecords: {
+          ...afterPartial.data.benefitRecords,
+          [key]: {
+            benefitId: 'demo-ben-rideshare',
+            cycleKey: '2026-12',
+            usedAmount: 25,
+            status: 'pending',
+            entries: [
+              {
+                amount: 10,
+                status: 'pending',
+                updatedAt: '2027-01-01T05:00:00.000Z',
+              },
+              {
+                amount: 15,
+                status: 'pending',
+                spentDate: '2027-01-02',
+                updatedAt: '2027-01-02T12:00:00.000Z',
+              },
+            ],
+            skipped: false,
+            updatedAt: '2027-01-02T12:00:00.000Z',
+          },
+        },
+      },
+    };
+
+    const afterConfirmSecond = appStoreReducer(withLegacyEntry, {
+      type: 'CONFIRM_BENEFIT_PENDING',
+      benefitId: 'demo-ben-rideshare',
+      cycleKey: '2026-12',
+      entryIndex: 1,
+      now: '2027-01-03T12:00:00.000Z',
+    });
+
+    expect(afterConfirmSecond.data.benefitRecords[key]?.spentDate).toBe('2026-12-31');
   });
 });
 

@@ -21,6 +21,7 @@ import { VoucherEditorModal } from './VoucherEditorModal';
 export function VouchersView() {
   const {
     data,
+    todayIso,
     valuationMode,
     addVoucher,
     updateVoucher,
@@ -38,8 +39,8 @@ export function VouchersView() {
   const [deleteTarget, setDeleteTarget] = useState<Voucher | null>(null);
 
   const snapshot = useMemo(
-    () => buildVoucherWalletSnapshot(data, new Date(), typeFilter, valuationMode),
-    [data, typeFilter, valuationMode],
+    () => buildVoucherWalletSnapshot(data, todayIso, typeFilter, valuationMode),
+    [data, todayIso, typeFilter, valuationMode],
   );
 
   const handleSaveVoucher = (draft: VoucherDraft, existingVoucherId?: string) => {
