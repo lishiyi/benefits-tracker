@@ -13,8 +13,28 @@ import {
   type BenefitRecord,
   type Card,
   type UrgencyLevel,
+  type ValuationMode,
   type Voucher,
 } from '../types/models';
+import {
+  getEffectiveBenefitRemaining,
+  getEffectiveBenefitTotal,
+  getEffectiveBenefitUsed,
+  getEffectiveVoucherValue,
+  hasAnyCustomPersonalValuation,
+  hasCustomPersonalValue,
+  roundCurrency,
+} from './valuationEngine';
+
+export {
+  getEffectiveBenefitRemaining,
+  getEffectiveBenefitTotal,
+  getEffectiveBenefitUsed,
+  getEffectiveVoucherValue,
+  hasAnyCustomPersonalValuation,
+  hasCustomPersonalValue,
+};
+export type { ValuationMode };
 import {
   BENEFIT_CATEGORIES,
   getVoucherCategoryKey,
@@ -34,6 +54,14 @@ export interface BenefitRadarItem {
   record?: BenefitRecord;
   usedAmount: number;
   remainingAmount: number;
+  /** Total valuation per cycle under the active `valuationMode`. */
+  effectiveTotalAmount: number;
+  /** Redeemed valuation in the current cycle under the active `valuationMode`. */
+  effectiveUsedAmount: number;
+  /** Remaining valuation in the current cycle under the active `valuationMode`. */
+  effectiveRemainingAmount: number;
+  /** Personal valuation total (`personalValue ?? amount`), independent of display mode. */
+  personalTotalAmount: number;
   progressPercent: number;
   status: BenefitRadarStatus;
   daysRemaining: number;
@@ -45,6 +73,10 @@ export interface VoucherRadarItem {
   id: string;
   voucher: Voucher;
   card?: Card;
+  /** Valuation under the active `valuationMode`. */
+  effectiveValue: number;
+  /** Personal valuation (`personalValue ?? value`), independent of display mode. */
+  personalValueTotal: number;
   daysRemaining: number;
   urgency: UrgencyLevel;
   status: 'active' | 'used';
@@ -79,11 +111,15 @@ export interface RadarFilterOptions {
   cardId: string; // 'all' or specific Card.id
   status: RadarStatusFilter;
   category?: string; // 'all' or BenefitCategoryKey
+  valuationMode?: ValuationMode;
+  hideZeroValued?: boolean;
 }
 
 export interface DashboardSnapshot {
   todayIso: string;
   currentYear: number;
+  valuationMode: ValuationMode;
+  hasCustomValuation: boolean;
   activeCards: Card[];
   availableCategories: BenefitCategoryKey[];
   kpi: DashboardKpiSummary;
@@ -91,14 +127,18 @@ export interface DashboardSnapshot {
   resolvedItems: RadarItem[];
   totalActiveCount: number;
   totalResolvedCount: number;
-}
-
-function roundCurrency(value: number): number {
-  return Math.round(value * 100) / 100;
+  /** Count of active items (matching card/category filters) whose personal valuation is $0. */
+  zeroValuedActiveCount: number;
+  /** Count of active items hidden by `hideZeroValued`. */
+  hiddenZeroValuedCount: number;
 }
 
 function getItemValueForSort(item: RadarItem): number {
-  return item.kind === 'benefit' ? item.remainingAmount : item.voucher.value;
+  return item.kind === 'benefit' ? item.effectiveRemainingAmount : item.effectiveValue;
+}
+
+function isItemZeroPersonalValued(item: RadarItem): boolean {
+  return item.kind === 'benefit' ? item.personalTotalAmount === 0 : item.personalValueTotal === 0;
 }
 
 function getItemTitleForSort(item: RadarItem): string {
@@ -164,10 +204,13 @@ export function buildDashboardSnapshot(
   const parsedToday = parseDateInput(today);
   const currentYear = parsedToday.year;
   const todayIso = `${String(parsedToday.year).padStart(4, '0')}-${String(parsedToday.month).padStart(2, '0')}-${String(parsedToday.day).padStart(2, '0')}`;
+  const valuationMode: ValuationMode = filter.valuationMode ?? 'face';
+  const hideZeroValued = filter.hideZeroValued ?? false;
+  const hasCustomValuation = hasAnyCustomPersonalValuation(data);
 
   const activeCards = data.cards.filter((card) => !card.archived);
   const activeCardMap = new Map<string, Card>(activeCards.map((card) => [card.id, card]));
-  const activeBenefitIds = new Set<string>();
+  const activeBenefitMap = new Map<string, Benefit>();
 
   const allActiveItems: RadarItem[] = [];
   const allResolvedItems: RadarItem[] = [];
@@ -177,13 +220,17 @@ export function buildDashboardSnapshot(
     if (!card) {
       continue;
     }
-    activeBenefitIds.add(benefit.id);
+    activeBenefitMap.set(benefit.id, benefit);
 
     const cycle = calculateBenefitCycle(benefit, card.anniversaryDate, todayIso);
     const recordKey = makeBenefitRecordKey(benefit.id, cycle.cycleKey);
     const record = data.benefitRecords[recordKey];
     const usedAmount = record ? Math.max(0, roundCurrency(record.usedAmount)) : 0;
     const remainingAmount = Math.max(0, roundCurrency(benefit.amount - usedAmount));
+    const effectiveTotalAmount = getEffectiveBenefitTotal(benefit, valuationMode);
+    const effectiveUsedAmount = getEffectiveBenefitUsed(benefit, usedAmount, valuationMode);
+    const effectiveRemainingAmount = getEffectiveBenefitRemaining(benefit, usedAmount, valuationMode);
+    const personalTotalAmount = getEffectiveBenefitTotal(benefit, 'personal');
     const progressPercent =
       benefit.amount > 0 ? Math.min(100, Math.round((usedAmount / benefit.amount) * 100)) : 0;
 
@@ -207,6 +254,10 @@ export function buildDashboardSnapshot(
       record,
       usedAmount,
       remainingAmount,
+      effectiveTotalAmount,
+      effectiveUsedAmount,
+      effectiveRemainingAmount,
+      personalTotalAmount,
       progressPercent,
       status,
       daysRemaining: cycle.daysRemaining,
@@ -236,12 +287,16 @@ export function buildDashboardSnapshot(
     }
 
     const urgency = getUrgencyLevel(daysRemaining);
+    const effectiveValue = getEffectiveVoucherValue(voucher, valuationMode);
+    const personalValueTotal = getEffectiveVoucherValue(voucher, 'personal');
 
     const item: VoucherRadarItem = {
       kind: 'voucher',
       id: `voucher::${voucher.id}`,
       voucher,
       card,
+      effectiveValue,
+      personalValueTotal,
       daysRemaining,
       urgency,
       status: voucher.status,
@@ -252,22 +307,23 @@ export function buildDashboardSnapshot(
     } else if (voucher.status === 'used') {
       allResolvedItems.push(item);
       if (voucher.expirationDate.startsWith(yearPrefix) || daysRemaining >= -365) {
-        usedVouchersAnnualTotal += voucher.value;
+        usedVouchersAnnualTotal += effectiveValue;
       }
     }
   }
 
-  // KPI calculations (always reflect the full portfolio, independent of UI filters)
+  // KPI calculations (always reflect the full portfolio under the active valuationMode, independent of UI filters)
   let annualBenefitRedeemed = 0;
   for (const record of Object.values(data.benefitRecords)) {
     if (record.skipped || record.usedAmount <= 0) {
       continue;
     }
-    if (!activeBenefitIds.has(record.benefitId)) {
+    const benefit = activeBenefitMap.get(record.benefitId);
+    if (!benefit) {
       continue;
     }
     if (isRecordInYear(record, currentYear)) {
-      annualBenefitRedeemed += record.usedAmount;
+      annualBenefitRedeemed += getEffectiveBenefitUsed(benefit, record.usedAmount, valuationMode);
     }
   }
 
@@ -301,16 +357,22 @@ export function buildDashboardSnapshot(
   );
 
   // Apply user filters
-  const filteredActive =
+  const baseFilteredActive =
     filter.status === 'completed'
       ? []
-      : allActiveItems
-          .filter(
-            (item) =>
-              matchesCardFilter(item, filter.cardId) &&
-              matchesCategoryFilter(item, filter.category),
-          )
-          .sort(compareRadarItems);
+      : allActiveItems.filter(
+          (item) =>
+            matchesCardFilter(item, filter.cardId) &&
+            matchesCategoryFilter(item, filter.category),
+        );
+
+  const zeroValuedActiveCount = baseFilteredActive.filter(isItemZeroPersonalValued).length;
+  const filteredActive = (
+    hideZeroValued
+      ? baseFilteredActive.filter((item) => !isItemZeroPersonalValued(item))
+      : baseFilteredActive
+  ).sort(compareRadarItems);
+  const hiddenZeroValuedCount = baseFilteredActive.length - filteredActive.length;
 
   const filteredResolved =
     filter.status === 'available'
@@ -319,7 +381,8 @@ export function buildDashboardSnapshot(
           .filter(
             (item) =>
               matchesCardFilter(item, filter.cardId) &&
-              matchesCategoryFilter(item, filter.category),
+              matchesCategoryFilter(item, filter.category) &&
+              (!hideZeroValued || !isItemZeroPersonalValued(item)),
           )
           .sort(compareRadarItems);
 
@@ -336,6 +399,8 @@ export function buildDashboardSnapshot(
   return {
     todayIso,
     currentYear,
+    valuationMode,
+    hasCustomValuation,
     activeCards,
     availableCategories,
     kpi: {
@@ -351,5 +416,7 @@ export function buildDashboardSnapshot(
     resolvedItems: filteredResolved,
     totalActiveCount: filteredActive.length,
     totalResolvedCount: filteredResolved.length,
+    zeroValuedActiveCount,
+    hiddenZeroValuedCount,
   };
 }

@@ -15,7 +15,11 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import type { CardPortfolioItem } from '../engine/cardRoiEngine';
-import type { BenefitRadarItem } from '../engine/dashboardEngine';
+import {
+  hasCustomPersonalValue,
+  type BenefitRadarItem,
+  type ValuationMode,
+} from '../engine/dashboardEngine';
 import type { Benefit, Card, UrgencyLevel } from '../types/models';
 import { getBenefitCategoryMeta } from '../utils/benefitCategories';
 import {
@@ -27,6 +31,7 @@ import {
 
 interface CardItemPanelProps {
   item: CardPortfolioItem;
+  valuationMode?: ValuationMode;
   expanded: boolean;
   onToggleExpand: () => void;
   onEditCard: (card: Card) => void;
@@ -54,6 +59,7 @@ function getUrgencyBadgeClass(urgency: UrgencyLevel): string {
 
 export function CardItemPanel({
   item,
+  valuationMode = 'face',
   expanded,
   onToggleExpand,
   onEditCard,
@@ -172,10 +178,15 @@ export function CardItemPanel({
       {/* Single-Card Annual Fee Breakeven ROI Progress Bar */}
       <div className="border-b border-slate-100 px-4 py-3.5 dark:border-slate-800/80 sm:px-5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-medium text-slate-600 dark:text-slate-300">
               {roi.currentYear} 年度回本进度
             </span>
+            {valuationMode === 'personal' && (
+              <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                个人估值
+              </span>
+            )}
             {roi.annualFee === 0 ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 tabular-nums dark:bg-emerald-950/60 dark:text-emerald-300">
                 免年费 · 已核销 {formatMoney(roi.annualRedeemedTotal)}
@@ -273,6 +284,12 @@ export function CardItemPanel({
                 const isSkipped = benItem.status === 'skipped';
                 const categoryMeta = getBenefitCategoryMeta(benItem.benefit.category);
                 const CategoryIcon = categoryMeta.icon;
+                const hasCustomPv = hasCustomPersonalValue(
+                  benItem.benefit.amount,
+                  benItem.benefit.personalValue,
+                );
+                const isZeroPersonal =
+                  valuationMode === 'personal' && benItem.effectiveTotalAmount === 0;
 
                 return (
                   <div
@@ -333,10 +350,30 @@ export function CardItemPanel({
                         </p>
                       </div>
 
-                      <div className="flex shrink-0 flex-col items-end gap-1">
-                        <span className="text-sm font-bold text-slate-900 tabular-nums dark:text-white">
-                          {formatMoney(benItem.benefit.amount, benItem.benefit.currency)}
-                        </span>
+                      <div className="flex shrink-0 flex-col items-end gap-0.5">
+                        <div className="flex items-center gap-1">
+                          {isZeroPersonal && (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                              估值 $0
+                            </span>
+                          )}
+                          <span
+                            className={`text-sm font-bold tabular-nums ${
+                              isZeroPersonal
+                                ? 'text-slate-400 dark:text-slate-500'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            {formatMoney(benItem.effectiveTotalAmount, benItem.benefit.currency)}
+                          </span>
+                        </div>
+                        {hasCustomPv && (
+                          <span className="text-[10px] text-slate-400 tabular-nums dark:text-slate-500">
+                            {valuationMode === 'personal'
+                              ? `面值 ${formatMoney(benItem.benefit.amount, benItem.benefit.currency)}`
+                              : `估值 ${formatMoney(benItem.personalTotalAmount, benItem.benefit.currency)}`}
+                          </span>
+                        )}
                         <div className="flex items-center gap-0.5">
                           <button
                             type="button"

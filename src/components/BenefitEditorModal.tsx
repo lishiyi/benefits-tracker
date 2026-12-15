@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
+import { roundCurrency } from '../engine/valuationEngine';
 import type { BenefitDraft } from '../store/useAppStore';
 import type { Benefit, BenefitFrequency, Card } from '../types/models';
 import {
@@ -7,6 +8,7 @@ import {
   normalizeBenefitCategory,
   type BenefitCategoryKey,
 } from '../utils/benefitCategories';
+import { formatMoney } from '../utils/formatters';
 
 interface BenefitEditorModalProps {
   open: boolean;
@@ -36,6 +38,7 @@ export function BenefitEditorModal({
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<BenefitCategoryKey>('旅行');
   const [amount, setAmount] = useState('');
+  const [personalValue, setPersonalValue] = useState('');
   const [currency, setCurrency] = useState('USD');
   const [frequency, setFrequency] = useState<BenefitFrequency>('monthly');
   const [notes, setNotes] = useState('');
@@ -47,6 +50,7 @@ export function BenefitEditorModal({
       setTitle(benefit.title);
       setCategory(normalizeBenefitCategory(benefit.category));
       setAmount(String(benefit.amount));
+      setPersonalValue(benefit.personalValue !== undefined ? String(benefit.personalValue) : '');
       setCurrency(benefit.currency || 'USD');
       setFrequency(benefit.frequency);
       setNotes(benefit.notes ?? '');
@@ -54,6 +58,7 @@ export function BenefitEditorModal({
       setTitle('');
       setCategory('旅行');
       setAmount('');
+      setPersonalValue('');
       setCurrency('USD');
       setFrequency('monthly');
       setNotes('');
@@ -76,6 +81,13 @@ export function BenefitEditorModal({
     return null;
   }
 
+  const parsedFaceAmount = Number(amount);
+  const hasValidFaceAmount =
+    amount.trim().length > 0 && Number.isFinite(parsedFaceAmount) && parsedFaceAmount > 0;
+  const trimmedPersonalValue = personalValue.trim();
+  const parsedCurrentPersonalValue =
+    trimmedPersonalValue.length > 0 ? Number(trimmedPersonalValue) : undefined;
+
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     const trimmedTitle = title.trim();
@@ -89,11 +101,22 @@ export function BenefitEditorModal({
       return;
     }
 
+    let resolvedPersonalValue: number | undefined;
+    if (trimmedPersonalValue.length > 0) {
+      const parsedPv = Number(trimmedPersonalValue);
+      if (!Number.isFinite(parsedPv) || parsedPv < 0) {
+        setError('个人估值必须是大于等于 0 的数字');
+        return;
+      }
+      resolvedPersonalValue = roundCurrency(parsedPv);
+    }
+
     onSave(
       {
         title: trimmedTitle,
         category: category.trim() || '其他',
         amount: parsedAmount,
+        personalValue: resolvedPersonalValue,
         currency,
         frequency,
         notes: notes.trim() || undefined,
@@ -206,6 +229,81 @@ export function BenefitEditorModal({
                 ))}
               </select>
             </div>
+          </div>
+
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <label
+                htmlFor="benefit-personal-value-input"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                个人估值（可选）
+              </label>
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    { label: '0%', value: '0', active: parsedCurrentPersonalValue === 0, disabled: false },
+                    {
+                      label: '50%',
+                      value: hasValidFaceAmount ? String(roundCurrency(parsedFaceAmount * 0.5)) : '',
+                      active:
+                        hasValidFaceAmount &&
+                        parsedCurrentPersonalValue === roundCurrency(parsedFaceAmount * 0.5),
+                      disabled: !hasValidFaceAmount,
+                    },
+                    {
+                      label: '75%',
+                      value: hasValidFaceAmount ? String(roundCurrency(parsedFaceAmount * 0.75)) : '',
+                      active:
+                        hasValidFaceAmount &&
+                        parsedCurrentPersonalValue === roundCurrency(parsedFaceAmount * 0.75),
+                      disabled: !hasValidFaceAmount,
+                    },
+                    {
+                      label: '恢复面值',
+                      value: '',
+                      active: trimmedPersonalValue.length === 0,
+                      disabled: false,
+                    },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    disabled={preset.disabled}
+                    onClick={() => {
+                      setPersonalValue(preset.value);
+                      if (error) setError(null);
+                    }}
+                    className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                      preset.active
+                        ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <input
+              id="benefit-personal-value-input"
+              type="number"
+              inputMode="decimal"
+              step="0.01"
+              min="0"
+              value={personalValue}
+              onChange={(e) => {
+                setPersonalValue(e.target.value);
+                if (error) setError(null);
+              }}
+              placeholder={
+                hasValidFaceAmount
+                  ? `默认等于面值 ${formatMoney(parsedFaceAmount, currency)}`
+                  : '留空则默认等于面值'
+              }
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+            />
           </div>
 
           <div>

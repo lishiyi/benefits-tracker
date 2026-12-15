@@ -41,6 +41,7 @@ const VALID_URGENCY_KEYS: readonly UrgencySectionKey[] = ['urgent', 'warning', '
 
 export const COLLAPSED_SECTIONS_STORAGE_KEY = 'cardperk:radar-collapsed-sections';
 export const RADAR_GROUP_BY_STORAGE_KEY = 'cardperk:radar-group-by';
+export const RADAR_HIDE_ZERO_VALUED_STORAGE_KEY = 'cardperk:radar-hide-zero-valued';
 
 export function readCollapsedSections(
   storage?: Pick<Storage, 'getItem'>,
@@ -109,9 +110,38 @@ export function writeRadarGroupBy(
   }
 }
 
+export function readHideZeroValued(storage?: Pick<Storage, 'getItem'>): boolean {
+  try {
+    const store = storage ?? window.localStorage;
+    const raw = store.getItem(RADAR_HIDE_ZERO_VALUED_STORAGE_KEY);
+    if (raw === 'false') {
+      return false;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function writeHideZeroValued(
+  hideZero: boolean,
+  storage?: Pick<Storage, 'setItem'>,
+): void {
+  try {
+    const store = storage ?? window.localStorage;
+    store.setItem(RADAR_HIDE_ZERO_VALUED_STORAGE_KEY, String(hideZero));
+  } catch {
+    // Ignore storage errors (e.g. private mode or quota exceeded).
+  }
+}
+
 export function computeSectionSubtotal(items: readonly RadarItem[]): number {
   const total = items.reduce(
-    (sum, item) => sum + (item.kind === 'benefit' ? item.remainingAmount : item.voucher.value),
+    (sum, item) =>
+      sum +
+      (item.kind === 'benefit'
+        ? (item.effectiveRemainingAmount ?? item.remainingAmount)
+        : (item.effectiveValue ?? item.voucher.value)),
     0,
   );
   return Math.round(total * 100) / 100;
@@ -157,6 +187,8 @@ export function DashboardView() {
   const {
     data,
     isDemoDataLoaded,
+    valuationMode,
+    setValuationMode,
     redeemBenefitFull,
     redeemBenefitPartial,
     skipBenefit,
@@ -171,6 +203,7 @@ export function DashboardView() {
   const [statusFilter, setStatusFilter] = useState<RadarStatusFilter>('all');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [groupBy, setGroupBy] = useState<RadarGroupBy>(() => readRadarGroupBy());
+  const [hideZeroValued, setHideZeroValued] = useState<boolean>(() => readHideZeroValued());
   const [resolvedExpanded, setResolvedExpanded] = useState<boolean>(false);
   const [partialTarget, setPartialTarget] = useState<BenefitRadarItem | null>(null);
   const [expandedItemId, setExpandedItemId] = useState<string | null>(null);
@@ -185,8 +218,10 @@ export function DashboardView() {
         cardId: selectedCardId,
         status: statusFilter,
         category: selectedCategory,
+        valuationMode,
+        hideZeroValued,
       }),
-    [data, selectedCardId, statusFilter, selectedCategory],
+    [data, selectedCardId, statusFilter, selectedCategory, valuationMode, hideZeroValued],
   );
 
   // Reset card filter if selected card was removed/cleared.
@@ -230,6 +265,14 @@ export function DashboardView() {
   const handleGroupByChange = (next: RadarGroupBy) => {
     setGroupBy(next);
     writeRadarGroupBy(next);
+  };
+
+  const handleToggleHideZeroValued = () => {
+    setHideZeroValued((prev) => {
+      const next = !prev;
+      writeHideZeroValued(next);
+      return next;
+    });
   };
 
   const handleToggleSection = (key: UrgencySectionKey) => {
@@ -280,6 +323,7 @@ export function DashboardView() {
     <RadarItemCard
       key={item.id}
       item={item}
+      valuationMode={valuationMode}
       expanded={expandedItemId === item.id}
       onToggleExpand={() => handleToggleItemExpand(item.id)}
       onRedeemFull={handleRedeemFull}
@@ -294,7 +338,13 @@ export function DashboardView() {
   if (isPortfolioEmpty) {
     return (
       <div className="space-y-6">
-        <KpiBar kpi={snapshot.kpi} currentYear={snapshot.currentYear} />
+        <KpiBar
+          kpi={snapshot.kpi}
+          currentYear={snapshot.currentYear}
+          valuationMode={valuationMode}
+          onValuationModeChange={setValuationMode}
+          hasCustomValuation={snapshot.hasCustomValuation}
+        />
 
         <section className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center dark:border-slate-700 dark:bg-slate-900">
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200">
@@ -347,7 +397,13 @@ export function DashboardView() {
       )}
 
       {/* KPI Summary Bar */}
-      <KpiBar kpi={snapshot.kpi} currentYear={snapshot.currentYear} />
+      <KpiBar
+        kpi={snapshot.kpi}
+        currentYear={snapshot.currentYear}
+        valuationMode={valuationMode}
+        onValuationModeChange={setValuationMode}
+        hasCustomValuation={snapshot.hasCustomValuation}
+      />
 
       {/* Lightweight Filter Bar */}
       <RadarFilterBar
@@ -361,6 +417,9 @@ export function DashboardView() {
         onCategoryChange={setSelectedCategory}
         groupBy={groupBy}
         onGroupByChange={handleGroupByChange}
+        hideZeroValued={hideZeroValued}
+        onToggleHideZeroValued={handleToggleHideZeroValued}
+        zeroValuedCount={snapshot.zeroValuedActiveCount}
       />
 
       {/* Active Items (Grouped by Urgency or Category) */}
@@ -376,19 +435,32 @@ export function DashboardView() {
                 当前筛选下没有待核销项目
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {selectedCategory !== 'all'
-                  ? `「${selectedCategory}」分类下暂无待核销项，可切换回全部类型查看。`
-                  : '本周期所有相关福利均已处理完毕，干得漂亮。'}
+                {snapshot.hiddenZeroValuedCount > 0
+                  ? `已隐藏 ${snapshot.hiddenZeroValuedCount} 项个人估值为 $0 的项目，可点击下方按钮展开查看。`
+                  : selectedCategory !== 'all'
+                    ? `「${selectedCategory}」分类下暂无待核销项，可切换回全部类型查看。`
+                    : '本周期所有相关福利均已处理完毕，干得漂亮。'}
               </p>
-              {selectedCategory !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedCategory('all')}
-                  className="mt-3 inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                >
-                  切回全部类型
-                </button>
-              )}
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                {snapshot.hiddenZeroValuedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleToggleHideZeroValued}
+                    className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    显示 $0 估值项
+                  </button>
+                )}
+                {selectedCategory !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory('all')}
+                    className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  >
+                    切回全部类型
+                  </button>
+                )}
+              </div>
             </div>
           ) : groupBy === 'category' ? (
             activeCategoryGroups.map(({ meta, items }) => {

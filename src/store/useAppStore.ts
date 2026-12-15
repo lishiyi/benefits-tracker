@@ -37,10 +37,38 @@ import {
   type BenefitFrequency,
   type BenefitRecord,
   type Card,
+  type ValuationMode,
   type Voucher,
   type VoucherStatus,
   type VoucherType,
 } from '../types/models';
+
+export const VALUATION_MODE_STORAGE_KEY = 'cardperk:valuation-mode';
+
+export function readValuationMode(storage?: Pick<Storage, 'getItem'>): ValuationMode {
+  try {
+    const store = storage ?? window.localStorage;
+    const raw = store.getItem(VALUATION_MODE_STORAGE_KEY);
+    if (raw === 'personal' || raw === 'face') {
+      return raw;
+    }
+    return 'face';
+  } catch {
+    return 'face';
+  }
+}
+
+export function writeValuationMode(
+  mode: ValuationMode,
+  storage?: Pick<Storage, 'setItem'>,
+): void {
+  try {
+    const store = storage ?? window.localStorage;
+    store.setItem(VALUATION_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage errors (e.g. private mode or quota exceeded).
+  }
+}
 
 export interface CardDraft {
   name: string;
@@ -60,6 +88,7 @@ export interface BenefitDraft {
   title: string;
   category: string;
   amount: number;
+  personalValue?: number;
   currency: string;
   frequency: BenefitFrequency;
   notes?: string;
@@ -72,6 +101,7 @@ export interface VoucherDraft {
   title: string;
   type: VoucherType;
   value: number;
+  personalValue?: number;
   currency: string;
   /** Expiration date in `YYYY-MM-DD` format. */
   expirationDate: string;
@@ -387,6 +417,15 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
           ...(action.patch.value !== undefined
             ? { value: Math.max(0, roundCurrency(action.patch.value)) }
             : {}),
+          ...('personalValue' in action.patch
+            ? {
+                personalValue:
+                  action.patch.personalValue !== undefined &&
+                  Number.isFinite(action.patch.personalValue)
+                    ? Math.max(0, roundCurrency(action.patch.personalValue))
+                    : undefined,
+              }
+            : {}),
           ...(action.patch.currency !== undefined
             ? { currency: action.patch.currency.trim().toUpperCase() || 'USD' }
             : {}),
@@ -554,6 +593,15 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
           ...(action.patch.amount !== undefined
             ? { amount: Math.max(0, roundCurrency(action.patch.amount)) }
             : {}),
+          ...('personalValue' in action.patch
+            ? {
+                personalValue:
+                  action.patch.personalValue !== undefined &&
+                  Number.isFinite(action.patch.personalValue)
+                    ? Math.max(0, roundCurrency(action.patch.personalValue))
+                    : undefined,
+              }
+            : {}),
           ...(action.patch.currency !== undefined
             ? { currency: action.patch.currency.trim().toUpperCase() || 'USD' }
             : {}),
@@ -663,6 +711,8 @@ export interface AppStoreContextValue {
   loadStatus: LoadAppDataResult['status'];
   storageError?: string;
   isDemoDataLoaded: boolean;
+  valuationMode: ValuationMode;
+  setValuationMode: (mode: ValuationMode) => void;
   lastPresetSyncResult: PresetSyncResult | null;
   dismissPresetSyncBanner: () => void;
   syncPresetBenefits: (options?: { resetDismissed?: boolean }) => PresetSyncResult;
@@ -700,6 +750,7 @@ function initializeState(): AppStoreState {
 
 export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(appStoreReducer, undefined, initializeState);
+  const [valuationMode, setValuationModeState] = useState<ValuationMode>(() => readValuationMode());
   const [lastPresetSyncResult, setLastPresetSyncResult] = useState<PresetSyncResult | null>(null);
   const isFirstRender = useRef(true);
   const skipNextSave = useRef(false);
@@ -838,6 +889,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       title: draft.title.trim(),
       type: draft.type,
       value: Math.max(0, roundCurrency(draft.value)),
+      ...(draft.personalValue !== undefined && Number.isFinite(draft.personalValue)
+        ? { personalValue: Math.max(0, roundCurrency(draft.personalValue)) }
+        : {}),
       currency: draft.currency.trim().toUpperCase() || 'USD',
       expirationDate,
       ...(trimmedCode ? { code: trimmedCode } : {}),
@@ -900,6 +954,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           title: draft.title.trim(),
           category: draft.category.trim() || '其他',
           amount: Math.max(0, roundCurrency(draft.amount)),
+          ...(draft.personalValue !== undefined && Number.isFinite(draft.personalValue)
+            ? { personalValue: Math.max(0, roundCurrency(draft.personalValue)) }
+            : {}),
           currency: draft.currency.trim().toUpperCase() || 'USD',
           frequency: draft.frequency,
           ...(trimmedNotes ? { notes: trimmedNotes } : {}),
@@ -953,6 +1010,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       title: benefitDraft.title.trim(),
       category: benefitDraft.category.trim() || '其他',
       amount: Math.max(0, roundCurrency(benefitDraft.amount)),
+      ...(benefitDraft.personalValue !== undefined && Number.isFinite(benefitDraft.personalValue)
+        ? { personalValue: Math.max(0, roundCurrency(benefitDraft.personalValue)) }
+        : {}),
       currency: benefitDraft.currency.trim().toUpperCase() || 'USD',
       frequency: benefitDraft.frequency,
       ...(trimmedNotes ? { notes: trimmedNotes } : {}),
@@ -1014,6 +1074,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setLastPresetSyncResult(null);
   }, []);
 
+  const setValuationMode = useCallback((mode: ValuationMode) => {
+    setValuationModeState(mode);
+    writeValuationMode(mode);
+  }, []);
+
   const syncPresetBenefits = useCallback(
     (options?: { resetDismissed?: boolean }): PresetSyncResult => {
       const nowDate = new Date();
@@ -1046,6 +1111,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       loadStatus: state.loadStatus,
       storageError: state.storageError,
       isDemoDataLoaded,
+      valuationMode,
+      setValuationMode,
       lastPresetSyncResult,
       dismissPresetSyncBanner,
       syncPresetBenefits,
@@ -1074,6 +1141,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       state.loadStatus,
       state.storageError,
       isDemoDataLoaded,
+      valuationMode,
+      setValuationMode,
       lastPresetSyncResult,
       dismissPresetSyncBanner,
       syncPresetBenefits,

@@ -265,4 +265,111 @@ describe('buildDashboardSnapshot', () => {
     expect(shoppingOnly.totalResolvedCount).toBe(1);
     expect(shoppingOnly.resolvedItems[0]?.kind).toBe('voucher');
   });
+
+  it('switches KPI and radar item values between face and personal valuation modes and hides $0 items when requested', () => {
+    const fixture = createFixtureData();
+    const withValuations: AppData = {
+      ...fixture,
+      cards: [fixture.cards[0]!], // id: 'card-active', annualFee: 500
+      benefits: [
+        {
+          id: 'ben-partial',
+          cardId: 'card-active',
+          title: 'Sample Shopping Credit',
+          category: '购物',
+          amount: 100,
+          personalValue: 60, // 60% valuation
+          currency: 'USD',
+          frequency: 'semi-annual',
+        },
+        {
+          id: 'ben-zero',
+          cardId: 'card-active',
+          title: 'Sample Unused Perk',
+          category: '娱乐',
+          amount: 50,
+          personalValue: 0, // $0 personal valuation
+          currency: 'USD',
+          frequency: 'monthly',
+        },
+      ],
+      benefitRecords: {
+        [makeBenefitRecordKey('ben-partial', '2026-H1')]: {
+          benefitId: 'ben-partial',
+          cycleKey: '2026-H1',
+          usedAmount: 50, // 50% redeemed -> face $50, personal $30
+          skipped: false,
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      },
+      vouchers: [
+        {
+          id: 'vch-active',
+          cardId: 'card-active',
+          title: 'Sample Active Cert',
+          type: 'fnc',
+          value: 200,
+          personalValue: 120,
+          currency: 'USD',
+          expirationDate: '2026-07-10',
+          status: 'active',
+        },
+        {
+          id: 'vch-used',
+          cardId: 'card-active',
+          title: 'Sample Used Cert',
+          type: 'coupon',
+          value: 100,
+          personalValue: 40,
+          currency: 'USD',
+          expirationDate: '2026-06-30',
+          status: 'used',
+        },
+      ],
+    };
+
+    const faceSnap = buildDashboardSnapshot(withValuations, '2026-06-26', {
+      cardId: 'all',
+      status: 'all',
+      valuationMode: 'face',
+    });
+    expect(faceSnap.hasCustomValuation).toBe(true);
+    // Face redeemed: 50 (benefit) + 100 (used voucher) = 150
+    expect(faceSnap.kpi.annualRedeemedTotal).toBe(150);
+    expect(faceSnap.kpi.netValue).toBe(-350);
+    // Face remaining: 50 (ben-partial) + 50 (ben-zero) + 200 (vch-active) = 300
+    expect(faceSnap.kpi.currentCycleRemainingTotal).toBe(300);
+
+    const personalSnap = buildDashboardSnapshot(withValuations, '2026-06-26', {
+      cardId: 'all',
+      status: 'all',
+      valuationMode: 'personal',
+      hideZeroValued: false,
+    });
+    // Personal redeemed: 30 (benefit 50*0.6) + 40 (used voucher) = 70
+    expect(personalSnap.kpi.annualRedeemedTotal).toBe(70);
+    expect(personalSnap.kpi.netValue).toBe(-430);
+    expect(personalSnap.kpi.recoveryRate).toBe(14);
+    // Personal remaining: 30 (ben-partial) + 0 (ben-zero) + 120 (vch-active) = 150
+    expect(personalSnap.kpi.currentCycleRemainingTotal).toBe(150);
+    expect(personalSnap.zeroValuedActiveCount).toBe(1);
+    expect(personalSnap.hiddenZeroValuedCount).toBe(0);
+    expect(personalSnap.totalActiveCount).toBe(3);
+
+    const hiddenZeroSnap = buildDashboardSnapshot(withValuations, '2026-06-26', {
+      cardId: 'all',
+      status: 'all',
+      valuationMode: 'personal',
+      hideZeroValued: true,
+    });
+    expect(hiddenZeroSnap.zeroValuedActiveCount).toBe(1);
+    expect(hiddenZeroSnap.hiddenZeroValuedCount).toBe(1);
+    expect(hiddenZeroSnap.totalActiveCount).toBe(2);
+    const activeIds = [
+      ...hiddenZeroSnap.activeGroups.urgent,
+      ...hiddenZeroSnap.activeGroups.warning,
+      ...hiddenZeroSnap.activeGroups.normal,
+    ].map((item) => item.id);
+    expect(activeIds.some((id) => id.includes('ben-zero'))).toBe(false);
+  });
 });

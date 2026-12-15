@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronUp, TrendingDown, TrendingUp } from 'lucide-react';
-import type { DashboardKpiSummary } from '../engine/dashboardEngine';
+import type { DashboardKpiSummary, ValuationMode } from '../engine/dashboardEngine';
 import { formatMoney } from '../utils/formatters';
 
 const KPI_COLLAPSED_STORAGE_KEY = 'cardperk:kpi-collapsed';
@@ -24,9 +24,18 @@ function writeCollapsed(collapsed: boolean): void {
 interface KpiBarProps {
   kpi: DashboardKpiSummary;
   currentYear: number;
+  valuationMode?: ValuationMode;
+  onValuationModeChange?: (mode: ValuationMode) => void;
+  hasCustomValuation?: boolean;
 }
 
-export function KpiBar({ kpi, currentYear }: KpiBarProps) {
+export function KpiBar({
+  kpi,
+  currentYear,
+  valuationMode = 'face',
+  onValuationModeChange,
+  hasCustomValuation = false,
+}: KpiBarProps) {
   const [collapsed, setCollapsed] = useState<boolean>(readInitialCollapsed);
 
   const isNetPositive = kpi.netValue >= 0;
@@ -62,7 +71,23 @@ export function KpiBar({ kpi, currentYear }: KpiBarProps) {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onValuationModeChange && (
+            <button
+              type="button"
+              onClick={() =>
+                onValuationModeChange(valuationMode === 'face' ? 'personal' : 'face')
+              }
+              title="切换面值 / 个人估值口径"
+              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                valuationMode === 'personal'
+                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-800/70 dark:bg-indigo-950/60 dark:text-indigo-300'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+              }`}
+            >
+              {valuationMode === 'personal' ? '估值' : '面值'}
+            </button>
+          )}
           <span className="text-[11px] font-medium text-slate-600 tabular-nums dark:text-slate-300">
             回本 {recoveryText}
           </span>
@@ -86,47 +111,54 @@ export function KpiBar({ kpi, currentYear }: KpiBarProps) {
       aria-label="年度财务总览"
       className="rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:px-4 sm:py-3"
     >
-      {/* Top 3-Column Metrics + Collapse Button */}
-      <div className="flex items-start justify-between gap-1.5">
-        <div className="grid min-w-0 flex-1 grid-cols-3 gap-2 sm:gap-4">
-          {/* Column 1: Current Cycle Remaining (Primary Highlight) */}
-          <div className="min-w-0">
-            <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              本周期剩余待用
-            </p>
-            <p className="mt-0.5 truncate text-base font-bold tracking-tight text-slate-900 tabular-nums dark:text-white sm:text-xl">
-              {formatMoney(kpi.currentCycleRemainingTotal)}
-            </p>
-            <p className="mt-0.5 truncate text-[10px] text-slate-500 tabular-nums dark:text-slate-400 sm:text-[11px]">
-              共 {kpi.activeItemCount} 项
-              {kpi.urgentItemCount > 0 && (
-                <span className="font-semibold text-rose-600 dark:text-rose-400">
-                  {' '}
-                  · {kpi.urgentItemCount} 紧急
-                </span>
-              )}
-            </p>
-          </div>
-
-          {/* Column 2: Annual Redeemed */}
-          <div className="min-w-0">
-            <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              {currentYear} 已撸回
-            </p>
-            <p className="mt-0.5 truncate text-base font-semibold tracking-tight text-slate-800 tabular-nums dark:text-slate-100 sm:text-xl">
-              {formatMoney(kpi.annualRedeemedTotal)}
-            </p>
-          </div>
-
-          {/* Column 3: Total Annual Fee */}
-          <div className="min-w-0">
-            <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              持卡总年费
-            </p>
-            <p className="mt-0.5 truncate text-base font-semibold tracking-tight text-slate-700 tabular-nums dark:text-slate-200 sm:text-xl">
-              {formatMoney(kpi.totalAnnualFee)}
-            </p>
-          </div>
+      {/* Ultra-compact Valuation Switch + Collapse Row */}
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {onValuationModeChange && (
+            <div
+              role="group"
+              aria-label="统计口径"
+              className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-950/70"
+            >
+              <button
+                type="button"
+                onClick={() => onValuationModeChange('face')}
+                aria-pressed={valuationMode === 'face'}
+                className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  valuationMode === 'face'
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                面值
+              </button>
+              <button
+                type="button"
+                onClick={() => onValuationModeChange('personal')}
+                aria-pressed={valuationMode === 'personal'}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  valuationMode === 'personal'
+                    ? 'bg-indigo-600 text-white shadow-2xs dark:bg-indigo-500 dark:text-white'
+                    : hasCustomValuation
+                      ? 'text-indigo-700 hover:text-indigo-900 dark:text-indigo-300 dark:hover:text-indigo-200'
+                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <span>个人估值</span>
+                {hasCustomValuation && valuationMode !== 'personal' && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-indigo-500 dark:bg-indigo-400"
+                  />
+                )}
+              </button>
+            </div>
+          )}
+          {valuationMode === 'personal' && (
+            <span className="truncate text-[10px] font-medium text-indigo-600 dark:text-indigo-400">
+              {hasCustomValuation ? '按个人心理价值折算' : '尚未自定义，当前等同面值'}
+            </span>
+          )}
         </div>
 
         <button
@@ -135,10 +167,52 @@ export function KpiBar({ kpi, currentYear }: KpiBarProps) {
           aria-expanded={true}
           aria-label="折叠财务总览"
           title="折叠财务总览"
-          className="-mr-1 -mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          className="-mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
         >
           <ChevronUp className="h-4 w-4" aria-hidden="true" />
         </button>
+      </div>
+
+      {/* Top 3-Column Metrics */}
+      <div className="grid min-w-0 grid-cols-3 gap-2 sm:gap-4">
+        {/* Column 1: Current Cycle Remaining (Primary Highlight) */}
+        <div className="min-w-0">
+          <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            本周期剩余待用
+          </p>
+          <p className="mt-0.5 truncate text-base font-bold tracking-tight text-slate-900 tabular-nums dark:text-white sm:text-xl">
+            {formatMoney(kpi.currentCycleRemainingTotal)}
+          </p>
+          <p className="mt-0.5 truncate text-[10px] text-slate-500 tabular-nums dark:text-slate-400 sm:text-[11px]">
+            共 {kpi.activeItemCount} 项
+            {kpi.urgentItemCount > 0 && (
+              <span className="font-semibold text-rose-600 dark:text-rose-400">
+                {' '}
+                · {kpi.urgentItemCount} 紧急
+              </span>
+            )}
+          </p>
+        </div>
+
+        {/* Column 2: Annual Redeemed */}
+        <div className="min-w-0">
+          <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            {currentYear} 已撸回
+          </p>
+          <p className="mt-0.5 truncate text-base font-semibold tracking-tight text-slate-800 tabular-nums dark:text-slate-100 sm:text-xl">
+            {formatMoney(kpi.annualRedeemedTotal)}
+          </p>
+        </div>
+
+        {/* Column 3: Total Annual Fee */}
+        <div className="min-w-0">
+          <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            持卡总年费
+          </p>
+          <p className="mt-0.5 truncate text-base font-semibold tracking-tight text-slate-700 tabular-nums dark:text-slate-200 sm:text-xl">
+            {formatMoney(kpi.totalAnnualFee)}
+          </p>
+        </div>
       </div>
 
       {/* Bottom Compact Recovery Progress Bar */}

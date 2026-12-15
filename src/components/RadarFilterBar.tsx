@@ -1,3 +1,4 @@
+import { Eye, EyeOff } from 'lucide-react';
 import type { RadarStatusFilter } from '../engine/dashboardEngine';
 import type { Card } from '../types/models';
 import {
@@ -18,6 +19,9 @@ interface RadarFilterBarProps {
   onCategoryChange: (category: string) => void;
   groupBy: RadarGroupBy;
   onGroupByChange: (groupBy: RadarGroupBy) => void;
+  hideZeroValued?: boolean;
+  onToggleHideZeroValued?: () => void;
+  zeroValuedCount?: number;
 }
 
 const STATUS_OPTIONS: readonly { value: RadarStatusFilter; label: string }[] = [
@@ -42,6 +46,9 @@ export function RadarFilterBar({
   onCategoryChange,
   groupBy,
   onGroupByChange,
+  hideZeroValued = false,
+  onToggleHideZeroValued,
+  zeroValuedCount = 0,
 }: RadarFilterBarProps) {
   return (
     <div className="space-y-2">
@@ -150,6 +157,27 @@ export function RadarFilterBar({
           >
             全部类型
           </button>
+
+          {onToggleHideZeroValued && zeroValuedCount > 0 && (
+            <button
+              type="button"
+              onClick={onToggleHideZeroValued}
+              aria-pressed={hideZeroValued}
+              title={hideZeroValued ? '点击显示个人估值为 $0 的项目' : '点击隐藏个人估值为 $0 的项目'}
+              className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium tabular-nums transition-colors ${
+                hideZeroValued
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-800/80 dark:bg-indigo-950/60 dark:text-indigo-300'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+              }`}
+            >
+              {hideZeroValued ? (
+                <EyeOff className="h-3 w-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+              )}
+              <span>{hideZeroValued ? `已隐藏 $0 (${zeroValuedCount})` : `隐藏 $0 (${zeroValuedCount})`}</span>
+            </button>
+          )}
 
           {availableCategories.map((catKey) => {
             const meta = BENEFIT_CATEGORY_MAP[catKey];

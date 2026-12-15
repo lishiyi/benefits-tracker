@@ -285,4 +285,102 @@ describe('syncAppDataWithPresets', () => {
     expect(secondRun.changed).toBe(false);
     expect(secondRun.data).toBe(synced.data);
   });
+
+  it('preserves user personalValue (including 0) when syncing updated preset benefit definitions', () => {
+    const updatedPresets: readonly CardPreset[] = [
+      {
+        id: 'preset-sample-pv',
+        name: 'Sample Valuation Card',
+        issuer: 'Sample Bank',
+        bankGroup: 'amex',
+        category: 'travel',
+        tagline: 'Synthetic card for personalValue preservation',
+        annualFee: 600,
+        color: '#334155',
+        benefits: [
+          {
+            id: 'pv-ben-1',
+            title: 'Sample Retail Credit (Updated)',
+            category: '购物',
+            amount: 60,
+            currency: 'USD',
+            frequency: 'semi-annual',
+            notes: 'Updated terms',
+          },
+          {
+            id: 'pv-ben-2',
+            title: 'Sample Lounge Perk (Updated)',
+            category: '娱乐',
+            amount: 100,
+            currency: 'USD',
+            frequency: 'annual-calendar',
+          },
+        ],
+      },
+    ];
+
+    const initial: AppData = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      lastModified: '2026-01-01T00:00:00.000Z',
+      cards: [
+        {
+          id: 'card-pv-sync',
+          name: 'Sample Valuation Card',
+          issuer: 'Sample Bank',
+          nickname: '0000',
+          annualFee: 600,
+          anniversaryDate: '01-15',
+          color: '#334155',
+          archived: false,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          presetId: 'preset-sample-pv',
+        },
+      ],
+      benefits: [
+        {
+          id: 'ben-pv-sync-1',
+          cardId: 'card-pv-sync',
+          title: 'Sample Retail Credit',
+          category: '购物',
+          amount: 50,
+          personalValue: 30,
+          currency: 'USD',
+          frequency: 'semi-annual',
+          presetBenefitId: 'pv-ben-1',
+        },
+        {
+          id: 'ben-pv-sync-2',
+          cardId: 'card-pv-sync',
+          title: 'Sample Lounge Perk',
+          category: '娱乐',
+          amount: 80,
+          personalValue: 0,
+          currency: 'USD',
+          frequency: 'annual-calendar',
+          presetBenefitId: 'pv-ben-2',
+        },
+      ],
+      benefitRecords: {},
+      vouchers: [],
+    };
+
+    const synced = syncAppDataWithPresets(initial, updatedPresets, {
+      now: '2026-12-14T00:00:00.000Z',
+    });
+
+    expect(synced.changed).toBe(true);
+    expect(synced.totalUpdated).toBe(2);
+    expect(synced.data.benefits[0]).toMatchObject({
+      id: 'ben-pv-sync-1',
+      title: 'Sample Retail Credit (Updated)',
+      amount: 60,
+      personalValue: 30,
+    });
+    expect(synced.data.benefits[1]).toMatchObject({
+      id: 'ben-pv-sync-2',
+      title: 'Sample Lounge Perk (Updated)',
+      amount: 100,
+      personalValue: 0,
+    });
+  });
 });

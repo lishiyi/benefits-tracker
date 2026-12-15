@@ -8,10 +8,12 @@ import {
   SlidersHorizontal,
   Ticket,
 } from 'lucide-react';
-import type {
-  BenefitRadarItem,
-  RadarItem,
-  VoucherRadarItem,
+import {
+  hasCustomPersonalValue,
+  type BenefitRadarItem,
+  type RadarItem,
+  type ValuationMode,
+  type VoucherRadarItem,
 } from '../engine/dashboardEngine';
 import type { UrgencyLevel } from '../types/models';
 import {
@@ -28,6 +30,7 @@ import {
 
 export interface RadarItemCardProps {
   item: RadarItem;
+  valuationMode?: ValuationMode;
   expanded: boolean;
   onToggleExpand: () => void;
   onRedeemFull: (item: BenefitRadarItem) => void;
@@ -51,6 +54,7 @@ function getUrgencyBadgeClass(urgency: UrgencyLevel): string {
 
 export function RadarItemCard({
   item,
+  valuationMode = 'face',
   expanded,
   onToggleExpand,
   onRedeemFull,
@@ -64,6 +68,10 @@ export function RadarItemCard({
     const isUsed = item.status === 'used';
     const categoryMeta = getBenefitCategoryMeta(getVoucherCategoryKey(item.voucher.type));
     const CategoryIcon = categoryMeta.icon;
+    const isCustomPersonal =
+      valuationMode === 'personal' &&
+      hasCustomPersonalValue(item.voucher.value, item.voucher.personalValue);
+    const isZeroPersonal = valuationMode === 'personal' && item.effectiveValue === 0;
 
     return (
       <article
@@ -129,8 +137,19 @@ export function RadarItemCard({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">
-                  <span className="text-sm font-bold text-slate-900 tabular-nums dark:text-white sm:text-base">
-                    {formatMoney(item.voucher.value, item.voucher.currency)}
+                  {isZeroPersonal && (
+                    <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                      估值 $0
+                    </span>
+                  )}
+                  <span
+                    className={`text-sm font-bold tabular-nums sm:text-base ${
+                      isZeroPersonal
+                        ? 'text-slate-400 dark:text-slate-500'
+                        : 'text-slate-900 dark:text-white'
+                    }`}
+                  >
+                    {formatMoney(item.effectiveValue, item.voucher.currency)}
                   </span>
                   {expanded ? (
                     <ChevronUp
@@ -158,10 +177,17 @@ export function RadarItemCard({
                   {item.voucher.title}
                 </h3>
 
-                <p className="line-clamp-1 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                  至 {item.voucher.expirationDate}
-                  {item.voucher.note ? ` · ${item.voucher.note}` : ''}
-                </p>
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <p className="min-w-0 flex-1 line-clamp-1 tabular-nums">
+                    至 {item.voucher.expirationDate}
+                    {item.voucher.note ? ` · ${item.voucher.note}` : ''}
+                  </p>
+                  {isCustomPersonal && (
+                    <span className="shrink-0 text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+                      面值 {formatMoney(item.voucher.value, item.voucher.currency)}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -182,6 +208,12 @@ export function RadarItemCard({
                   {categoryMeta.label}
                 </span>
                 <span className="tabular-nums">有效期至 {item.voucher.expirationDate}</span>
+                {isCustomPersonal && (
+                  <span className="tabular-nums text-indigo-600 dark:text-indigo-400">
+                    个人估值 {formatMoney(item.effectiveValue, item.voucher.currency)} · 面值{' '}
+                    {formatMoney(item.voucher.value, item.voucher.currency)}
+                  </span>
+                )}
                 {item.card && (
                   <span>
                     {item.card.name}
@@ -239,6 +271,10 @@ export function RadarItemCard({
   const summaryNote = item.record?.note || item.benefit.notes;
   const categoryMeta = getBenefitCategoryMeta(item.benefit.category);
   const CategoryIcon = categoryMeta.icon;
+  const isCustomPersonal =
+    valuationMode === 'personal' &&
+    hasCustomPersonalValue(item.benefit.amount, item.benefit.personalValue);
+  const isZeroPersonal = valuationMode === 'personal' && item.effectiveTotalAmount === 0;
 
   return (
     <article
@@ -312,10 +348,21 @@ export function RadarItemCard({
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
-                <span className="text-sm font-bold text-slate-900 tabular-nums dark:text-white sm:text-base">
+                {isZeroPersonal && (
+                  <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                    估值 $0
+                  </span>
+                )}
+                <span
+                  className={`text-sm font-bold tabular-nums sm:text-base ${
+                    isZeroPersonal
+                      ? 'text-slate-400 dark:text-slate-500'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
                   {isResolved
-                    ? formatMoney(item.usedAmount, item.benefit.currency)
-                    : formatMoney(item.remainingAmount, item.benefit.currency)}
+                    ? formatMoney(item.effectiveUsedAmount, item.benefit.currency)
+                    : formatMoney(item.effectiveRemainingAmount, item.benefit.currency)}
                 </span>
                 {expanded ? (
                   <ChevronUp
@@ -348,10 +395,16 @@ export function RadarItemCard({
                   周期 {formatShortDate(item.cycle.startDate)}–{formatShortDate(item.cycle.endDate)}
                   {summaryNote ? ` · ${summaryNote}` : ''}
                 </p>
-                {(isResolved || item.usedAmount > 0) && (
+                {isCustomPersonal ? (
                   <span className="shrink-0 text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
-                    共 {formatMoney(item.benefit.amount, item.benefit.currency)}
+                    面值 {formatMoney(item.benefit.amount, item.benefit.currency)}
                   </span>
+                ) : (
+                  (isResolved || item.usedAmount > 0) && (
+                    <span className="shrink-0 text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+                      共 {formatMoney(item.benefit.amount, item.benefit.currency)}
+                    </span>
+                  )
                 )}
               </div>
             </div>
@@ -395,6 +448,12 @@ export function RadarItemCard({
               <span className="tabular-nums">
                 周期 {item.cycle.startDate} – {item.cycle.endDate}
               </span>
+              {isCustomPersonal && (
+                <span className="tabular-nums text-indigo-600 dark:text-indigo-400">
+                  个人估值 {formatMoney(item.effectiveTotalAmount, item.benefit.currency)} · 面值{' '}
+                  {formatMoney(item.benefit.amount, item.benefit.currency)}
+                </span>
+              )}
             </div>
 
             {item.benefit.notes && (

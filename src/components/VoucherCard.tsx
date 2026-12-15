@@ -8,8 +8,12 @@ import {
   Ticket,
   Trash2,
 } from 'lucide-react';
+import {
+  getEffectiveVoucherValue,
+  hasCustomPersonalValue,
+} from '../engine/valuationEngine';
 import type { VoucherWalletItem } from '../engine/voucherEngine';
-import type { UrgencyLevel, Voucher, VoucherType } from '../types/models';
+import type { UrgencyLevel, ValuationMode, Voucher, VoucherType } from '../types/models';
 import {
   formatCountdownLabel,
   formatMoney,
@@ -18,6 +22,7 @@ import {
 
 interface VoucherCardProps {
   item: VoucherWalletItem;
+  valuationMode?: ValuationMode;
   onEdit: (voucher: Voucher) => void;
   onDelete: (voucher: Voucher) => void;
   onMarkUsed: (voucherId: string) => void;
@@ -92,6 +97,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 
 export function VoucherCard({
   item,
+  valuationMode = 'face',
   onEdit,
   onDelete,
   onMarkUsed,
@@ -110,6 +116,10 @@ export function VoucherCard({
   const isUsed = effectiveStatus === 'used';
   const isExpired = effectiveStatus === 'expired';
   const accentColor = card?.color ?? getTypeAccentColor(voucher.type);
+  const effectiveValue = getEffectiveVoucherValue(voucher, valuationMode);
+  const personalValueTotal = getEffectiveVoucherValue(voucher, 'personal');
+  const hasCustomPv = hasCustomPersonalValue(voucher.value, voucher.personalValue);
+  const isZeroPersonal = valuationMode === 'personal' && effectiveValue === 0;
 
   const handleCopyCode = async () => {
     if (!voucher.code) return;
@@ -205,14 +215,24 @@ export function VoucherCard({
           <div className="shrink-0 text-right">
             <p
               className={`text-base font-bold tabular-nums ${
-                isActive
-                  ? 'text-slate-900 dark:text-white'
-                  : 'text-slate-500 dark:text-slate-400'
+                isZeroPersonal
+                  ? 'text-slate-400 dark:text-slate-500'
+                  : isActive
+                    ? 'text-slate-900 dark:text-white'
+                    : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              {formatMoney(voucher.value, voucher.currency)}
+              {formatMoney(effectiveValue, voucher.currency)}
             </p>
-            <p className="text-[11px] text-slate-400 dark:text-slate-500">面值</p>
+            <p className="text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+              {valuationMode === 'personal'
+                ? hasCustomPv
+                  ? `面值 ${formatMoney(voucher.value, voucher.currency)}`
+                  : '个人估值'
+                : hasCustomPv
+                  ? `估值 ${formatMoney(personalValueTotal, voucher.currency)}`
+                  : '面值'}
+            </p>
           </div>
         </div>
 

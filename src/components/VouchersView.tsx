@@ -21,6 +21,7 @@ import { VoucherEditorModal } from './VoucherEditorModal';
 export function VouchersView() {
   const {
     data,
+    valuationMode,
     addVoucher,
     updateVoucher,
     deleteVoucher,
@@ -37,8 +38,8 @@ export function VouchersView() {
   const [deleteTarget, setDeleteTarget] = useState<Voucher | null>(null);
 
   const snapshot = useMemo(
-    () => buildVoucherWalletSnapshot(data, new Date(), typeFilter),
-    [data, typeFilter],
+    () => buildVoucherWalletSnapshot(data, new Date(), typeFilter, valuationMode),
+    [data, typeFilter, valuationMode],
   );
 
   const handleSaveVoucher = (draft: VoucherDraft, existingVoucherId?: string) => {
@@ -66,7 +67,8 @@ export function VouchersView() {
             卡券钱包
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            可用 {snapshot.summary.activeCount} 张 · 面值合计{' '}
+            可用 {snapshot.summary.activeCount} 张 ·{' '}
+            {valuationMode === 'personal' ? '个人估值合计' : '面值合计'}{' '}
             {formatMoney(snapshot.summary.activeTotalValue)}
             {snapshot.summary.urgentCount > 0 && (
               <span className="ml-1.5 font-semibold text-rose-600 dark:text-rose-400">
@@ -176,6 +178,7 @@ export function VouchersView() {
               <VoucherCard
                 key={item.voucher.id}
                 item={item}
+                valuationMode={valuationMode}
                 onEdit={(voucher) => setEditorState({ open: true, voucher })}
                 onDelete={setDeleteTarget}
                 onMarkUsed={markVoucherUsed}

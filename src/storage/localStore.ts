@@ -73,6 +73,10 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
+function isOptionalNonNegativeFiniteNumber(value: unknown): value is number | undefined {
+  return value === undefined || (typeof value === 'number' && Number.isFinite(value) && value >= 0);
+}
+
 function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === 'string';
 }
@@ -110,6 +114,7 @@ function isValidBenefit(value: unknown): value is Benefit {
     typeof value.title === 'string' &&
     typeof value.category === 'string' &&
     isFiniteNumber(value.amount) &&
+    isOptionalNonNegativeFiniteNumber(value.personalValue) &&
     typeof value.currency === 'string' &&
     typeof value.frequency === 'string' &&
     VALID_FREQUENCIES.has(value.frequency) &&
@@ -143,6 +148,7 @@ function isValidVoucher(value: unknown): value is Voucher {
     typeof value.type === 'string' &&
     VALID_VOUCHER_TYPES.has(value.type) &&
     isFiniteNumber(value.value) &&
+    isOptionalNonNegativeFiniteNumber(value.personalValue) &&
     typeof value.currency === 'string' &&
     typeof value.expirationDate === 'string' &&
     isOptionalString(value.code) &&

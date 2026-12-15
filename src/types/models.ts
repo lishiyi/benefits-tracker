@@ -23,6 +23,8 @@ export type VoucherStatus = 'active' | 'used' | 'expired';
 
 export type UrgencyLevel = 'urgent' | 'warning' | 'normal';
 
+export type ValuationMode = 'face' | 'personal';
+
 /** Composite index key for BenefitRecord entries: `${benefitId}::${cycleKey}`. */
 export type BenefitRecordKey = `${string}::${string}`;
 
@@ -51,6 +53,8 @@ export interface Benefit {
   title: string;
   category: string;
   amount: number;
+  /** Optional user-defined personal valuation per cycle (>= 0). `undefined` defaults to face `amount`; `0` means valued at $0. */
+  personalValue?: number;
   currency: string;
   frequency: BenefitFrequency;
   notes?: string;
@@ -76,6 +80,8 @@ export interface Voucher {
   title: string;
   type: VoucherType;
   value: number;
+  /** Optional user-defined personal valuation (>= 0). `undefined` defaults to face `value`; `0` means valued at $0. */
+  personalValue?: number;
   currency: string;
   /** Expiration date in `YYYY-MM-DD` format. */
   expirationDate: string;

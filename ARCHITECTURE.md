@@ -49,7 +49,8 @@ CardPerk is a static, local-first React + TypeScript application hosted on GitHu
 - **`index.html` & `src/main.tsx`**: Application entry point; mounts React root and registers the incremental Service Worker in production builds.
 - **`src/types/models.ts`**: Canonical interfaces, union types, `CURRENT_SCHEMA_VERSION = 1`, and composite record key helper (`makeBenefitRecordKey`).
 - **`src/engine/cycleEngine.ts`**: Pure cycle calculation engine computing `cycleKey`, `startDate`, `endDate`, `daysRemaining`, and `urgency` across all five benefit frequencies.
-- **`src/engine/dashboardEngine.ts`**: Pure dashboard aggregation engine computing annual KPI metrics (`annualRedeemedTotal`, `totalAnnualFee`, `netValue`, `recoveryRate`, `currentCycleRemainingTotal`), sorting active benefits and non-expired vouchers by `daysRemaining`, grouping into urgency tiers (`urgent` / `warning` / `normal`), filtering by card/status/normalized category (`getRadarItemCategory`), exposing ordered `availableCategories`, and separating completed/skipped items.
+- **`src/engine/valuationEngine.ts`**: Pure personal valuation engine (`ValuationMode`, `getEffectiveBenefitTotal`, `getEffectiveBenefitUsed`, `getEffectiveBenefitRemaining`, `getEffectiveVoucherValue`, `hasCustomPersonalValue`, `hasAnyCustomPersonalValuation`) distinguishing `personalValue === undefined` (defaults to face amount) from explicit `0`, with proportional partial-redemption scaling and division-by-zero protection.
+- **`src/engine/dashboardEngine.ts`**: Pure dashboard aggregation engine computing annual KPI metrics (`annualRedeemedTotal`, `totalAnnualFee`, `netValue`, `recoveryRate`, `currentCycleRemainingTotal`) in `'face'` or `'personal'` valuation mode, sorting active benefits and non-expired vouchers by `daysRemaining`, grouping into urgency tiers (`urgent` / `warning` / `normal`), filtering by card/status/normalized category (`getRadarItemCategory`) and optional `hideZeroValued`, exposing ordered `availableCategories`, and separating completed/skipped items.
 - **`src/engine/cardRoiEngine.ts`**: Pure per-card ROI and anniversary engine (`calculateCardAnnualRoi`, `calculateDaysUntilNextAnniversary`, `buildCardsPortfolio`) calculating single-card annual fee recovery progress, net breakeven surplus/deficit, annualized potential value, next anniversary countdown, and active vs. archived card grouping.
 - **`src/engine/voucherEngine.ts`**: Pure voucher wallet engine (`resolveEffectiveVoucherStatus`, `expireOverdueVouchers`, `buildVoucherWalletSnapshot`) supporting voucher-type filtering, ascending countdown sorting, and automatic transition of overdue active vouchers to `expired` in the history section.
 - **`src/engine/presetSyncEngine.ts`**: Pure template benefit synchronization engine (`resolveCardPreset`, `syncAppDataWithPresets`) that propagates built-in `CardPreset` additions, in-place benefit updates, and retirements onto matching user cards while preserving `Benefit.id` redemption history, custom benefits, and `dismissedPresetBenefitIds`.
@@ -108,6 +109,7 @@ All persisted data is stored under `localStorage["cardperk:app-data"]` as a seri
 | `title` | `string` | Benefit display title. |
 | `category` | `string` | Benefit category (e.g., dining, travel, rideshare). |
 | `amount` | `number` | Total value available per cycle. |
+| `personalValue` | `number?` | Optional user-defined personal valuation per cycle (`>= 0`); `undefined` defaults to `amount`, `0` values at `$0`. |
 | `currency` | `string` | ISO 4217 currency code (e.g., `USD`). |
 | `frequency` | `BenefitFrequency` | `'monthly' \| 'quarterly' \| 'semi-annual' \| 'annual-calendar' \| 'annual-cardmember'` |
 | `notes` | `string?` | Optional enrollment or usage notes. |
@@ -134,6 +136,7 @@ Indexed in `AppData.benefitRecords` using `makeBenefitRecordKey(benefitId, cycle
 | `title` | `string` | Voucher display title. |
 | `type` | `VoucherType` | `'fnc' \| 'airline-credit' \| 'gift-card' \| 'coupon' \| 'other'` |
 | `value` | `number` | Face or estimated value. |
+| `personalValue` | `number?` | Optional user-defined personal valuation (`>= 0`); `undefined` defaults to `value`, `0` values at `$0`. |
 | `currency` | `string` | ISO 4217 currency code. |
 | `expirationDate` | `string` | Expiration date in `YYYY-MM-DD` format. |
 | `code` | `string?` | Optional voucher/confirmation code. |

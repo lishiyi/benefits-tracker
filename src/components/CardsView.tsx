@@ -8,7 +8,10 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { buildCardsPortfolio } from '../engine/cardRoiEngine';
-import type { BenefitRadarItem } from '../engine/dashboardEngine';
+import {
+  hasAnyCustomPersonalValuation,
+  type BenefitRadarItem,
+} from '../engine/dashboardEngine';
 import { useAppStore, type BenefitDraft, type CardDraft } from '../store/useAppStore';
 import type { Benefit, Card } from '../types/models';
 import { formatMoney } from '../utils/formatters';
@@ -26,6 +29,8 @@ type DeleteTarget =
 export function CardsView() {
   const {
     data,
+    valuationMode,
+    setValuationMode,
     addCardWithBenefits,
     updateCard,
     setCardArchived,
@@ -54,7 +59,11 @@ export function CardsView() {
   const [partialTarget, setPartialTarget] = useState<BenefitRadarItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
 
-  const portfolio = useMemo(() => buildCardsPortfolio(data, new Date()), [data]);
+  const portfolio = useMemo(
+    () => buildCardsPortfolio(data, new Date(), valuationMode),
+    [data, valuationMode],
+  );
+  const hasCustomValuation = useMemo(() => hasAnyCustomPersonalValuation(data), [data]);
 
   const toggleExpandCard = (cardId: string) => {
     setExpandedCardIds((prev) => {
@@ -158,14 +167,55 @@ export function CardsView() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => openWizard('preset')}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:text-sm"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          新增卡片
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label="统计口径"
+            className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-800 dark:bg-slate-950/70"
+          >
+            <button
+              type="button"
+              onClick={() => setValuationMode('face')}
+              aria-pressed={valuationMode === 'face'}
+              className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                valuationMode === 'face'
+                  ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-800 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              面值
+            </button>
+            <button
+              type="button"
+              onClick={() => setValuationMode('personal')}
+              aria-pressed={valuationMode === 'personal'}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                valuationMode === 'personal'
+                  ? 'bg-indigo-600 text-white shadow-2xs dark:bg-indigo-500 dark:text-white'
+                  : hasCustomValuation
+                    ? 'text-indigo-700 hover:text-indigo-900 dark:text-indigo-300 dark:hover:text-indigo-200'
+                    : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <span>个人估值</span>
+              {hasCustomValuation && valuationMode !== 'personal' && (
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full bg-indigo-500 dark:bg-indigo-400"
+                />
+              )}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => openWizard('preset')}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:text-sm"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            新增卡片
+          </button>
+        </div>
       </section>
 
       {/* Active Cards List or Empty State */}
@@ -205,6 +255,7 @@ export function CardsView() {
             <CardItemPanel
               key={item.card.id}
               item={item}
+              valuationMode={valuationMode}
               expanded={expandedCardIds.has(item.card.id)}
               onToggleExpand={() => toggleExpandCard(item.card.id)}
               onEditCard={setEditingCard}

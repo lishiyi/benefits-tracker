@@ -9,10 +9,12 @@ import type {
   AppData,
   Card,
   UrgencyLevel,
+  ValuationMode,
   Voucher,
   VoucherStatus,
   VoucherType,
 } from '../types/models';
+import { getEffectiveVoucherValue, roundCurrency } from './valuationEngine';
 
 export type VoucherTypeFilter = 'all' | VoucherType;
 
@@ -55,10 +57,6 @@ const ALL_VOUCHER_TYPES: readonly VoucherType[] = [
   'coupon',
   'other',
 ];
-
-function roundCurrency(value: number): number {
-  return Math.round(value * 100) / 100;
-}
 
 /**
  * Resolves a voucher's effective status against `today`:
@@ -141,6 +139,7 @@ export function buildVoucherWalletSnapshot(
   data: Pick<AppData, 'cards' | 'vouchers'>,
   today: DateInput = new Date(),
   typeFilter: VoucherTypeFilter = 'all',
+  valuationMode: ValuationMode = 'face',
 ): VoucherWalletSnapshot {
   const parsedToday = parseDateInput(today);
   const todayIso = formatCalendarDate(parsedToday);
@@ -183,7 +182,7 @@ export function buildVoucherWalletSnapshot(
     if (effectiveStatus === 'active') {
       activeCount += 1;
       activeCountsByType[voucher.type] += 1;
-      activeTotalValue += Math.max(0, voucher.value);
+      activeTotalValue += getEffectiveVoucherValue(voucher, valuationMode);
       if (urgency === 'urgent') {
         urgentCount += 1;
       }

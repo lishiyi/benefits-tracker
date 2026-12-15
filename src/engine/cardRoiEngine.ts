@@ -16,8 +16,16 @@ import {
   type BenefitFrequency,
   type BenefitRecord,
   type Card,
+  type ValuationMode,
   type Voucher,
 } from '../types/models';
+import {
+  getEffectiveBenefitRemaining,
+  getEffectiveBenefitTotal,
+  getEffectiveBenefitUsed,
+  getEffectiveVoucherValue,
+  roundCurrency,
+} from './valuationEngine';
 
 export interface AnniversaryCountdown {
   /** Whole calendar days until the next cardmember anniversary (`0` when today is the anniversary). */
@@ -69,10 +77,6 @@ export interface CardsPortfolioSnapshot {
   archivedCards: CardPortfolioItem[];
   totalActiveAnnualFee: number;
   totalActiveRedeemed: number;
-}
-
-function roundCurrency(value: number): number {
-  return Math.round(value * 100) / 100;
 }
 
 function isRecordInYear(record: BenefitRecord, currentYear: number): boolean {
@@ -147,6 +151,7 @@ export function calculateCardAnnualRoi(
   benefitRecords: Record<string, BenefitRecord>,
   vouchers: readonly Voucher[] = [],
   today: DateInput = new Date(),
+  valuationMode: ValuationMode = 'face',
 ): CardAnnualRoiSummary {
   const parsedToday = parseDateInput(today);
   const currentYear = parsedToday.year;
@@ -154,18 +159,19 @@ export function calculateCardAnnualRoi(
   const yearPrefix = `${currentYear}-`;
 
   const cardBenefits = benefits.filter((benefit) => benefit.cardId === card.id);
-  const cardBenefitIds = new Set(cardBenefits.map((benefit) => benefit.id));
+  const cardBenefitMap = new Map(cardBenefits.map((benefit) => [benefit.id, benefit]));
 
   let benefitRedeemedTotal = 0;
   for (const record of Object.values(benefitRecords)) {
     if (record.skipped || record.usedAmount <= 0) {
       continue;
     }
-    if (!cardBenefitIds.has(record.benefitId)) {
+    const benefit = cardBenefitMap.get(record.benefitId);
+    if (!benefit) {
       continue;
     }
     if (isRecordInYear(record, currentYear)) {
-      benefitRedeemedTotal += record.usedAmount;
+      benefitRedeemedTotal += getEffectiveBenefitUsed(benefit, record.usedAmount, valuationMode);
     }
   }
 
@@ -176,7 +182,7 @@ export function calculateCardAnnualRoi(
     }
     const daysRemaining = calculateDaysRemaining(voucher.expirationDate, todayIso);
     if (voucher.expirationDate.startsWith(yearPrefix) || daysRemaining >= -365) {
-      voucherRedeemedTotal += Math.max(0, voucher.value);
+      voucherRedeemedTotal += getEffectiveVoucherValue(voucher, valuationMode);
     }
   }
 
@@ -203,7 +209,8 @@ export function calculateCardAnnualRoi(
 
   const annualPotentialTotal = roundCurrency(
     cardBenefits.reduce(
-      (sum, benefit) => sum + Math.max(0, benefit.amount) * getCyclesPerYear(benefit.frequency),
+      (sum, benefit) =>
+        sum + getEffectiveBenefitTotal(benefit, valuationMode) * getCyclesPerYear(benefit.frequency),
       0,
     ),
   );
@@ -228,6 +235,7 @@ function buildBenefitItemsForCard(
   card: Card,
   data: AppData,
   todayIso: string,
+  valuationMode: ValuationMode,
 ): BenefitRadarItem[] {
   const items: BenefitRadarItem[] = [];
 
@@ -240,6 +248,10 @@ function buildBenefitItemsForCard(
     const record = data.benefitRecords[recordKey];
     const usedAmount = record ? Math.max(0, roundCurrency(record.usedAmount)) : 0;
     const remainingAmount = Math.max(0, roundCurrency(benefit.amount - usedAmount));
+    const effectiveTotalAmount = getEffectiveBenefitTotal(benefit, valuationMode);
+    const effectiveUsedAmount = getEffectiveBenefitUsed(benefit, usedAmount, valuationMode);
+    const effectiveRemainingAmount = getEffectiveBenefitRemaining(benefit, usedAmount, valuationMode);
+    const personalTotalAmount = getEffectiveBenefitTotal(benefit, 'personal');
     const progressPercent =
       benefit.amount > 0 ? Math.min(100, Math.round((usedAmount / benefit.amount) * 100)) : 0;
 
@@ -263,6 +275,10 @@ function buildBenefitItemsForCard(
       record,
       usedAmount,
       remainingAmount,
+      effectiveTotalAmount,
+      effectiveUsedAmount,
+      effectiveRemainingAmount,
+      personalTotalAmount,
       progressPercent,
       status,
       daysRemaining: cycle.daysRemaining,
@@ -279,7 +295,7 @@ function buildBenefitItemsForCard(
     if (a.daysRemaining !== b.daysRemaining) {
       return a.daysRemaining - b.daysRemaining;
     }
-    return b.remainingAmount - a.remainingAmount;
+    return b.effectiveRemainingAmount - a.effectiveRemainingAmount;
   });
 }
 
@@ -290,6 +306,7 @@ function buildBenefitItemsForCard(
 export function buildCardsPortfolio(
   data: AppData,
   today: DateInput = new Date(),
+  valuationMode: ValuationMode = 'face',
 ): CardsPortfolioSnapshot {
   const parsedToday = parseDateInput(today);
   const todayIso = formatCalendarDate(parsedToday);
@@ -305,8 +322,9 @@ export function buildCardsPortfolio(
       data.benefitRecords,
       data.vouchers,
       todayIso,
+      valuationMode,
     );
-    const benefitItems = buildBenefitItemsForCard(card, data, todayIso);
+    const benefitItems = buildBenefitItemsForCard(card, data, todayIso, valuationMode);
     const pendingBenefitCount = benefitItems.filter(
       (item) => item.status === 'pending' || item.status === 'partial',
     ).length;

@@ -368,4 +368,87 @@ describe('cardRoiEngine — buildCardsPortfolio & anniversary reactivity', () =>
     expect(radarBenefit?.kind).toBe('benefit');
     expect(radarBenefit?.daysRemaining).toBe(29); // ends 2026-07-14
   });
+
+  it('calculates single-card ROI using personal valuation when valuationMode is personal', () => {
+    const sampleCard = makeSampleCard({ id: 'card-pv', annualFee: 500 });
+    const sampleBenefits: Benefit[] = [
+      {
+        id: 'ben-pv-1',
+        cardId: sampleCard.id,
+        title: 'Sample Credit A',
+        category: '购物',
+        amount: 200,
+        personalValue: 100, // 50%
+        currency: 'USD',
+        frequency: 'annual-calendar',
+      },
+      {
+        id: 'ben-pv-zero',
+        cardId: sampleCard.id,
+        title: 'Sample Credit B',
+        category: '娱乐',
+        amount: 100,
+        personalValue: 0, // $0
+        currency: 'USD',
+        frequency: 'annual-calendar',
+      },
+    ];
+    const records: Record<string, BenefitRecord> = {
+      [makeBenefitRecordKey('ben-pv-1', '2026')]: {
+        benefitId: 'ben-pv-1',
+        cycleKey: '2026',
+        usedAmount: 100, // 50% redeemed -> face $100, personal $50
+        skipped: false,
+        updatedAt: '2026-04-01T00:00:00.000Z',
+      },
+      [makeBenefitRecordKey('ben-pv-zero', '2026')]: {
+        benefitId: 'ben-pv-zero',
+        cycleKey: '2026',
+        usedAmount: 100, // face $100, personal $0
+        skipped: false,
+        updatedAt: '2026-04-01T00:00:00.000Z',
+      },
+    };
+    const vouchers: Voucher[] = [
+      {
+        id: 'vch-pv',
+        cardId: sampleCard.id,
+        title: 'Sample Used Voucher',
+        type: 'fnc',
+        value: 300,
+        personalValue: 200,
+        currency: 'USD',
+        expirationDate: '2026-11-01',
+        status: 'used',
+      },
+    ];
+
+    const faceRoi = calculateCardAnnualRoi(
+      sampleCard,
+      sampleBenefits,
+      records,
+      vouchers,
+      '2026-06-15',
+      'face',
+    );
+    expect(faceRoi.annualRedeemedTotal).toBe(500);
+    expect(faceRoi.netValue).toBe(0);
+    expect(faceRoi.isBrokenEven).toBe(true);
+
+    const personalRoi = calculateCardAnnualRoi(
+      sampleCard,
+      sampleBenefits,
+      records,
+      vouchers,
+      '2026-06-15',
+      'personal',
+    );
+    expect(personalRoi.benefitRedeemedTotal).toBe(50);
+    expect(personalRoi.voucherRedeemedTotal).toBe(200);
+    expect(personalRoi.annualRedeemedTotal).toBe(250);
+    expect(personalRoi.netValue).toBe(-250);
+    expect(personalRoi.isBrokenEven).toBe(false);
+    expect(personalRoi.recoveryRate).toBe(50);
+    expect(personalRoi.annualPotentialTotal).toBe(100);
+  });
 });

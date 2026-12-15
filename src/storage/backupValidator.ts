@@ -82,6 +82,10 @@ function isNonNegativeFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
+function isOptionalNonNegativeFiniteNumber(value: unknown): value is number | undefined {
+  return value === undefined || isNonNegativeFiniteNumber(value);
+}
+
 function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === 'string';
 }
@@ -145,6 +149,7 @@ export function toCanonicalAppData(data: AppData): AppData {
     title: benefit.title,
     category: benefit.category,
     amount: benefit.amount,
+    ...(benefit.personalValue !== undefined ? { personalValue: benefit.personalValue } : {}),
     currency: benefit.currency,
     frequency: benefit.frequency,
     ...(benefit.notes !== undefined ? { notes: benefit.notes } : {}),
@@ -172,6 +177,7 @@ export function toCanonicalAppData(data: AppData): AppData {
     title: voucher.title,
     type: voucher.type,
     value: voucher.value,
+    ...(voucher.personalValue !== undefined ? { personalValue: voucher.personalValue } : {}),
     currency: voucher.currency,
     expirationDate: voucher.expirationDate,
     ...(voucher.code !== undefined ? { code: voucher.code } : {}),
@@ -409,6 +415,10 @@ export function validateAppDataBackup(
       pushError(errors, `benefits[${i}].amount 必须是大于等于 0 的数字。`);
       continue;
     }
+    if (!isOptionalNonNegativeFiniteNumber(item.personalValue)) {
+      pushError(errors, `benefits[${i}].personalValue 若存在必须是大于等于 0 的数字。`);
+      continue;
+    }
     if (!isNonEmptyString(item.currency)) {
       pushError(errors, `benefits[${i}].currency 必须是非空字符串。`);
       continue;
@@ -433,6 +443,7 @@ export function validateAppDataBackup(
       title: item.title,
       category: item.category,
       amount: item.amount,
+      ...(item.personalValue !== undefined ? { personalValue: item.personalValue } : {}),
       currency: item.currency,
       frequency: item.frequency as BenefitFrequency,
       ...(item.notes !== undefined ? { notes: item.notes } : {}),
@@ -515,6 +526,10 @@ export function validateAppDataBackup(
       pushError(errors, `vouchers[${i}].value 必须是大于等于 0 的数字。`);
       continue;
     }
+    if (!isOptionalNonNegativeFiniteNumber(item.personalValue)) {
+      pushError(errors, `vouchers[${i}].personalValue 若存在必须是大于等于 0 的数字。`);
+      continue;
+    }
     if (!isNonEmptyString(item.currency)) {
       pushError(errors, `vouchers[${i}].currency 必须是非空字符串。`);
       continue;
@@ -552,6 +567,7 @@ export function validateAppDataBackup(
       title: item.title,
       type: item.type as VoucherType,
       value: item.value,
+      ...(item.personalValue !== undefined ? { personalValue: item.personalValue } : {}),
       currency: item.currency,
       expirationDate: item.expirationDate,
       ...(item.code !== undefined ? { code: item.code } : {}),

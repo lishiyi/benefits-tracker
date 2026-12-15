@@ -221,4 +221,30 @@ describe('backupValidator', () => {
     expect(buildBackupFilename('2026-12-12')).toBe('cardperk-backup-2026-12-12.json');
     expect(summarizeAppData(dirtyWithSecret).cardCount).toBe(2);
   });
+
+  it('validates and preserves optional personalValue (including 0) on benefits and vouchers while rejecting invalid values', () => {
+    const withValuations = createValidSampleAppData();
+    withValuations.benefits[0]!.personalValue = 0;
+    withValuations.vouchers[0]!.personalValue = 180.5;
+
+    const exported = serializeAppDataForBackup(withValuations);
+    const result = validateAppDataBackup(exported);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.benefits[0]?.personalValue).toBe(0);
+      expect(result.data.vouchers[0]?.personalValue).toBe(180.5);
+    }
+
+    const negBenefitPv = createValidSampleAppData();
+    negBenefitPv.benefits[0]!.personalValue = -5;
+    expect(validateAppDataBackup(JSON.stringify(negBenefitPv)).ok).toBe(false);
+
+    const badBenefitPvType = createValidSampleAppData();
+    (badBenefitPvType.benefits[0] as unknown as Record<string, unknown>).personalValue = '30';
+    expect(validateAppDataBackup(JSON.stringify(badBenefitPvType)).ok).toBe(false);
+
+    const negVoucherPv = createValidSampleAppData();
+    negVoucherPv.vouchers[0]!.personalValue = -1;
+    expect(validateAppDataBackup(JSON.stringify(negVoucherPv)).ok).toBe(false);
+  });
 });

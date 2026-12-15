@@ -130,6 +130,7 @@ function isBenefitDifferentFromPreset(benefit: Benefit, presetBenefit: BenefitPr
  * Pure synchronization engine that propagates built-in `CardPreset` benefit updates
  * to matching user cards while preserving:
  * - Existing `Benefit.id` values (so `benefitRecords` redemption history is never lost)
+ * - Existing user-defined `Benefit.personalValue` valuations (including `0`)
  * - Custom user-added benefits (those not linked to or retired by the template)
  * - User's explicitly unchecked/deleted preset benefits (`card.dismissedPresetBenefitIds`)
  * - Synthetic demo cards (`demo-card-*`) and archived cards (unless `includeArchived: true`)
