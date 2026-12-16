@@ -338,7 +338,7 @@ export function CardItemPanel({
         type="button"
         onClick={onToggleExpand}
         aria-expanded={expanded}
-        className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800/50 dark:hover:text-white sm:px-5"
+        className="touch-chrome flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 active:bg-slate-100/80 dark:text-slate-300 dark:hover:bg-slate-800/50 dark:hover:text-white dark:active:bg-slate-800/70 sm:px-5"
       >
         <div className="flex flex-wrap items-center gap-2">
           <span>周期福利（{totalBenefitCount} 项）</span>
@@ -560,12 +560,18 @@ export function CardItemPanel({
 
                     {/* Benefit Quick Redemption Controls */}
                     {!card.archived && (
-                      <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-slate-100 pt-2 dark:border-slate-800/80">
+                      <div
+                        className={`touch-chrome mt-2.5 border-t border-slate-100 pt-2 dark:border-slate-800/80 ${
+                          (!isResolved && !isAwaitingOnly) || hasPending
+                            ? 'grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end sm:gap-1.5'
+                            : 'flex flex-wrap items-center justify-end gap-1.5'
+                        }`}
+                      >
                         {hasPending && onRevertPending && (
                           <button
                             type="button"
                             onClick={() => onRevertPending(benItem)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                            className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition-all hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:min-h-0 sm:py-1"
                           >
                             <Undo2 className="h-3 w-3" aria-hidden="true" />
                             撤销待到账
@@ -575,7 +581,7 @@ export function CardItemPanel({
                           <button
                             type="button"
                             onClick={() => onConfirmPending(benItem)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950"
+                            className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-2 text-xs font-medium text-white transition-all hover:bg-emerald-700 active:scale-[0.98] dark:bg-emerald-500 dark:text-slate-950 sm:min-h-0 sm:py-1"
                           >
                             <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                             确认已到账
@@ -586,7 +592,7 @@ export function CardItemPanel({
                             <button
                               type="button"
                               onClick={() => onSkipBenefit(benItem)}
-                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800"
+                              className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200/80 bg-white px-2 py-2 text-xs font-medium text-slate-600 transition-all hover:bg-slate-100 hover:text-slate-800 active:scale-[0.98] dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 sm:min-h-0 sm:border-transparent sm:bg-transparent sm:py-1 sm:dark:border-transparent sm:dark:bg-transparent"
                             >
                               <FastForward className="h-3 w-3" aria-hidden="true" />
                               跳过
@@ -594,7 +600,7 @@ export function CardItemPanel({
                             <button
                               type="button"
                               onClick={() => onOpenPartial(benItem)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                              className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition-all hover:bg-slate-50 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:min-h-0 sm:py-1"
                             >
                               <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
                               部分核销
@@ -603,7 +609,7 @@ export function CardItemPanel({
                               <button
                                 type="button"
                                 onClick={() => onMarkPending(benItem)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-800/80 dark:bg-sky-950/60 dark:text-sky-300"
+                                className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-2 text-xs font-medium text-sky-700 transition-all hover:bg-sky-100 active:scale-[0.98] dark:border-sky-800/80 dark:bg-sky-950/60 dark:text-sky-300 sm:min-h-0 sm:py-1"
                               >
                                 <Hourglass className="h-3 w-3" aria-hidden="true" />
                                 已刷待到账
@@ -612,7 +618,7 @@ export function CardItemPanel({
                             <button
                               type="button"
                               onClick={() => onRedeemFull(benItem)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+                              className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg bg-slate-900 px-2.5 py-2 text-xs font-medium text-white transition-all hover:bg-slate-800 active:scale-[0.98] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:min-h-0 sm:py-1"
                             >
                               <Check className="h-3 w-3" aria-hidden="true" />
                               全额已到账
@@ -622,7 +628,7 @@ export function CardItemPanel({
                           <button
                             type="button"
                             onClick={() => onRestoreBenefit(benItem)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                            className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition-all hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 sm:min-h-0 sm:py-1"
                           >
                             <RotateCcw className="h-3 w-3" aria-hidden="true" />
                             撤销恢复

@@ -1,7 +1,8 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { CalendarDays, CheckCircle2, Hourglass, X } from 'lucide-react';
 import { formatCalendarDate, parseDateInput } from '../engine/cycleEngine';
 import type { BenefitRadarItem } from '../engine/dashboardEngine';
+import { shouldAutoFocusModalInput, useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import type { BenefitRedemptionStatus } from '../types/models';
 import { formatMoney } from '../utils/formatters';
 
@@ -27,6 +28,9 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
   const [redemptionStatus, setRedemptionStatus] = useState<BenefitRedemptionStatus>('posted');
   const [spentDateInput, setSpentDateInput] = useState<string>(getTodayIso);
   const [error, setError] = useState<string | null>(null);
+  const amountInputRef = useRef<HTMLInputElement | null>(null);
+
+  useBodyScrollLock(Boolean(item));
 
   useEffect(() => {
     if (item) {
@@ -35,6 +39,11 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
       setRedemptionStatus('posted');
       setSpentDateInput(getTodayIso());
       setError(null);
+      if (shouldAutoFocusModalInput()) {
+        window.requestAnimationFrame(() => {
+          amountInputRef.current?.focus();
+        });
+      }
     }
   }, [item]);
 
@@ -107,7 +116,11 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
         }
       }}
     >
-      <div className="w-full max-w-md rounded-t-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white px-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl sm:p-5">
+        <div
+          aria-hidden="true"
+          className="mx-auto mb-3 h-1 w-9 rounded-full bg-slate-300 dark:bg-slate-700 sm:hidden"
+        />
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -124,7 +137,7 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
             type="button"
             onClick={onClose}
             aria-label="关闭弹窗"
-            className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="-mr-1.5 -mt-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 active:scale-95 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" />
           </button>
@@ -238,19 +251,19 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
                 {item.benefit.currency}
               </span>
               <input
+                ref={amountInputRef}
                 id="partial-amount-input"
                 type="number"
                 inputMode="decimal"
                 step="0.01"
                 min="0.01"
-                autoFocus
                 placeholder={String(item.remainingAmount)}
                 value={amountInput}
                 onChange={(e) => {
                   setAmountInput(e.target.value);
                   if (error) setError(null);
                 }}
-                className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-12 pr-3 text-sm font-semibold text-slate-900 tabular-nums outline-none transition-colors focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                className="w-full rounded-xl border border-slate-300 bg-white py-2.5 pl-12 pr-3 text-base font-semibold text-slate-900 tabular-nums outline-none transition-colors focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
               />
             </div>
 
@@ -301,7 +314,7 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
                   setSpentDateInput(e.target.value);
                   if (error) setError(null);
                 }}
-                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums outline-none transition-colors focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-sky-400"
+                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 tabular-nums outline-none transition-colors focus:border-sky-600 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-sky-400 sm:text-sm"
               />
             </div>
           )}
@@ -320,7 +333,7 @@ export function PartialRedeemModal({ item, onClose, onConfirm }: PartialRedeemMo
               placeholder="例如：机场打车、餐厅外卖..."
               value={noteInput}
               onChange={(e) => setNoteInput(e.target.value)}
-              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition-colors focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none transition-colors focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
             />
           </div>
 

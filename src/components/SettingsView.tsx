@@ -82,6 +82,7 @@ import {
 } from '../sync/syncCommon';
 import { applyCrossProviderPullGuard } from '../sync/syncCoordinator';
 import { CURRENT_SCHEMA_VERSION, type AppData } from '../types/models';
+import { exportTextFile } from '../utils/fileExport';
 import { formatTimestamp } from '../utils/formatters';
 import { BackupImportModal } from './BackupImportModal';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -121,18 +122,6 @@ function getInitialSyncProvider(
     return 'gist';
   }
   return 'gdrive';
-}
-
-function triggerJsonDownload(filename: string, content: string): void {
-  const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function getSyncDirectionLabel(
@@ -656,13 +645,24 @@ export function SettingsView() {
   };
 
   // --- Local JSON Export / Import ---
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
     const filename = buildBackupFilename(new Date());
     const content = serializeAppDataForBackup(data);
-    triggerJsonDownload(filename, content);
+    const result = await exportTextFile({
+      content,
+      filename,
+      mimeType: 'application/json;charset=utf-8',
+      title: filename,
+    });
+    if (result.method === 'cancelled') {
+      return;
+    }
     setBackupBanner({
       tone: 'success',
-      message: `已导出备份文件 ${filename}（不含任何同步 Token 或凭证）。`,
+      message:
+        result.method === 'share'
+          ? `已通过系统分享导出备份文件 ${filename}（不含任何同步 Token 或凭证）。`
+          : `已导出备份文件 ${filename}（不含任何同步 Token 或凭证）。`,
     });
   };
 
@@ -1053,7 +1053,7 @@ export function SettingsView() {
                         ? '留空则使用默认部署配置的 Client ID'
                         : '1234567890-xxxxxxxx.apps.googleusercontent.com'
                     }
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
                   />
                   <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
                     在 Google Cloud Console 创建 Web 应用类型 OAuth 2.0 客户端 ID，启用 Google Drive API，并将当前站点来源添加到「已获授权的 JavaScript 来源」即可使用。
@@ -1103,7 +1103,7 @@ export function SettingsView() {
                     value={gistConfig.token}
                     onChange={(e) => handleTokenChange(e.target.value)}
                     placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
-                    className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-3 pr-10 font-mono text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                    className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-3 pr-10 font-mono text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
                   />
                   <button
                     type="button"
@@ -1144,7 +1144,7 @@ export function SettingsView() {
                   value={gistConfig.gistId}
                   onChange={(e) => handleGistIdChange(e.target.value)}
                   placeholder="首次使用可留空，点击下方「自动创建私有 Gist」自动生成"
-                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
                 />
               </div>
             </div>
@@ -1317,8 +1317,8 @@ export function SettingsView() {
         <div className="mt-4 flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={handleExportJson}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:text-sm"
+            onClick={() => void handleExportJson()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-all hover:bg-slate-800 active:scale-[0.98] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:text-sm"
           >
             <Download className="h-4 w-4" aria-hidden="true" />
             导出 JSON 备份
@@ -1359,7 +1359,7 @@ export function SettingsView() {
               if (importErrors.length > 0) setImportErrors([]);
             }}
             placeholder='{"schemaVersion": 1, "lastModified": "...", "cards": [...], ...}'
-            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-xs"
           />
           <div className="flex justify-end">
             <button

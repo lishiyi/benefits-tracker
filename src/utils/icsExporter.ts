@@ -11,6 +11,7 @@ import {
   type DateInput,
 } from '../engine/cycleEngine';
 import type { AppData, Benefit, Card, Voucher } from '../types/models';
+import { exportTextFile, type FileExportResult } from './fileExport';
 import { formatMoney, formatVoucherTypeLabel } from './formatters';
 
 const CRLF = '\r\n';
@@ -669,16 +670,17 @@ export function buildIcsFilename(today: DateInput = new Date()): string {
 }
 
 /**
- * Triggers a browser download for a generated `.ics` calendar file (UTF-8 `text/calendar`).
+ * Triggers a native share sheet (on mobile/iOS PWA) or browser download for a generated
+ * `.ics` calendar file (UTF-8 `text/calendar`).
  */
-export function downloadIcsFile(content: string, filename: string = buildIcsFilename()): void {
-  const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+export function downloadIcsFile(
+  content: string,
+  filename: string = buildIcsFilename(),
+): Promise<FileExportResult> {
+  return exportTextFile({
+    content,
+    filename,
+    mimeType: 'text/calendar;charset=utf-8',
+    title: filename,
+  });
 }

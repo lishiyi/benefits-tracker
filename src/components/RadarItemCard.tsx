@@ -101,7 +101,7 @@ export function RadarItemCard({
           type="button"
           onClick={onToggleExpand}
           aria-expanded={expanded}
-          className="block w-full py-2.5 pl-3 pr-3 text-left transition-colors hover:bg-slate-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-400 dark:hover:bg-slate-800/40 dark:focus-visible:ring-slate-600"
+          className="touch-chrome block w-full py-2.5 pl-3 pr-3 text-left transition-colors hover:bg-slate-50/70 active:bg-slate-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-400 dark:hover:bg-slate-800/40 dark:active:bg-slate-800/70 dark:focus-visible:ring-slate-600"
         >
           <div className="flex items-center gap-2.5">
             <span
@@ -248,12 +248,12 @@ export function RadarItemCard({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+            <div className="touch-chrome flex flex-wrap items-center justify-end gap-2 pt-0.5">
               {!isUsed ? (
                 <button
                   type="button"
                   onClick={() => onMarkVoucherUsed(item)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+                  className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white transition-all hover:bg-slate-800 active:scale-[0.98] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:min-h-0 sm:py-1.5"
                 >
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
                   标记已用
@@ -262,7 +262,7 @@ export function RadarItemCard({
                 <button
                   type="button"
                   onClick={() => onRestoreVoucher(item)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition-all hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-0 sm:py-1.5"
                 >
                   <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                   撤销恢复
@@ -315,7 +315,7 @@ export function RadarItemCard({
         type="button"
         onClick={onToggleExpand}
         aria-expanded={expanded}
-        className="block w-full py-2.5 pl-3 pr-3 text-left transition-colors hover:bg-slate-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-400 dark:hover:bg-slate-800/40 dark:focus-visible:ring-slate-600"
+        className="touch-chrome block w-full py-2.5 pl-3 pr-3 text-left transition-colors hover:bg-slate-50/70 active:bg-slate-100/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-slate-400 dark:hover:bg-slate-800/40 dark:active:bg-slate-800/70 dark:focus-visible:ring-slate-600"
       >
         <div className="flex items-center gap-2.5">
           <span
@@ -576,11 +576,11 @@ export function RadarItemCard({
                   </p>
                 )}
 
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                <div className="touch-chrome grid grid-cols-2 gap-2 pt-0.5 sm:flex sm:flex-wrap sm:items-center sm:justify-end">
                   <button
                     type="button"
                     onClick={() => onRevertPending(item)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition-all hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-0 sm:py-1"
                   >
                     <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
                     撤销待到账
@@ -588,7 +588,7 @@ export function RadarItemCard({
                   <button
                     type="button"
                     onClick={() => onConfirmPending(item)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+                    className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-all hover:bg-emerald-700 active:scale-[0.98] dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400 sm:min-h-0 sm:py-1"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                     确认已到账
@@ -641,13 +641,19 @@ export function RadarItemCard({
           </div>
 
           {(!isAwaitingOnly || isResolved) && (
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+            <div
+              className={
+                !isResolved
+                  ? 'touch-chrome grid grid-cols-2 gap-2 pt-0.5 sm:flex sm:flex-wrap sm:items-center sm:justify-end'
+                  : 'touch-chrome flex flex-wrap items-center justify-end gap-2 pt-0.5'
+              }
+            >
               {!isResolved ? (
                 <>
                   <button
                     type="button"
                     onClick={() => onSkipBenefit(item)}
-                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-500 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200/80 bg-white px-2.5 py-2 text-xs font-medium text-slate-600 transition-all hover:bg-slate-100 hover:text-slate-800 active:scale-[0.98] dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 sm:min-h-0 sm:border-transparent sm:bg-transparent sm:py-1.5 sm:dark:border-transparent sm:dark:bg-transparent"
                   >
                     <FastForward className="h-3.5 w-3.5" aria-hidden="true" />
                     本周期跳过
@@ -655,7 +661,7 @@ export function RadarItemCard({
                   <button
                     type="button"
                     onClick={() => onOpenPartial(item)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition-all hover:bg-slate-50 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-0 sm:py-1.5"
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                     部分核销
@@ -663,7 +669,7 @@ export function RadarItemCard({
                   <button
                     type="button"
                     onClick={() => onMarkPending(item)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1.5 text-xs font-medium text-sky-700 transition-colors hover:bg-sky-100 dark:border-sky-800/80 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-900/60"
+                    className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-2 text-xs font-medium text-sky-700 transition-all hover:bg-sky-100 active:scale-[0.98] dark:border-sky-800/80 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-900/60 sm:min-h-0 sm:py-1.5"
                   >
                     <Hourglass className="h-3.5 w-3.5" aria-hidden="true" />
                     已刷待到账
@@ -671,7 +677,7 @@ export function RadarItemCard({
                   <button
                     type="button"
                     onClick={() => onRedeemFull(item)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200"
+                    className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-medium text-white transition-all hover:bg-slate-800 active:scale-[0.98] dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-200 sm:min-h-0 sm:py-1.5"
                   >
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
                     全额已到账
@@ -681,7 +687,7 @@ export function RadarItemCard({
                 <button
                   type="button"
                   onClick={() => onRestoreBenefit(item)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                  className="inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition-all hover:bg-slate-100 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 sm:min-h-0 sm:py-1.5"
                 >
                   <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                   撤销恢复

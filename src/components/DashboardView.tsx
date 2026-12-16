@@ -762,10 +762,10 @@ export function DashboardView() {
                     type="button"
                     onClick={() => handleToggleCategorySection(meta.key)}
                     aria-expanded={!collapsed}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 dark:focus-visible:ring-slate-600 ${
+                    className={`touch-chrome flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 dark:focus-visible:ring-slate-600 ${
                       isFilteredByCardOrCategory
                         ? 'cursor-default'
-                        : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
+                        : 'hover:bg-slate-100/80 active:opacity-80 dark:hover:bg-slate-800/60'
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
@@ -820,10 +820,10 @@ export function DashboardView() {
                     type="button"
                     onClick={() => handleToggleSection(section.key)}
                     aria-expanded={!collapsed}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 dark:focus-visible:ring-slate-600 ${
+                    className={`touch-chrome flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 dark:focus-visible:ring-slate-600 ${
                       isFilteredByCardOrCategory
                         ? 'cursor-default'
-                        : 'hover:bg-slate-100/80 dark:hover:bg-slate-800/60'
+                        : 'hover:bg-slate-100/80 active:opacity-80 dark:hover:bg-slate-800/60'
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
@@ -874,7 +874,7 @@ export function DashboardView() {
             type="button"
             onClick={() => setAwaitingExpanded((prev) => !prev)}
             aria-expanded={awaitingExpanded}
-            className="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium text-sky-900 transition-colors hover:text-sky-950 dark:text-sky-200 dark:hover:text-white"
+            className="touch-chrome flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium text-sky-900 transition-colors hover:text-sky-950 active:opacity-80 dark:text-sky-200 dark:hover:text-white"
           >
             <span className="inline-flex items-center gap-2">
               {awaitingExpanded ? (
@@ -909,7 +909,7 @@ export function DashboardView() {
             type="button"
             onClick={() => setResolvedExpanded((prev) => !prev)}
             aria-expanded={resolvedExpanded || statusFilter === 'completed'}
-            className="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium text-slate-700 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+            className="touch-chrome flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium text-slate-700 transition-colors hover:text-slate-900 active:opacity-80 dark:text-slate-300 dark:hover:text-white"
           >
             <span className="inline-flex items-center gap-2">
               {resolvedExpanded || statusFilter === 'completed' ? (

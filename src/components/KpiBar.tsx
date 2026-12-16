@@ -108,7 +108,7 @@ export function KpiBar({
             aria-expanded={false}
             aria-label="展开财务总览"
             title="展开财务总览"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="-my-1.5 -mr-2 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-all hover:bg-slate-100 hover:text-slate-700 active:scale-95 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <ChevronDown className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -178,7 +178,7 @@ export function KpiBar({
           aria-expanded={true}
           aria-label="折叠财务总览"
           title="折叠财务总览"
-          className="-mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          className="-my-1.5 -mr-2 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-all hover:bg-slate-100 hover:text-slate-700 active:scale-95 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
         >
           <ChevronUp className="h-4 w-4" aria-hidden="true" />
         </button>

@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { X } from 'lucide-react';
 import { roundCurrency } from '../engine/valuationEngine';
+import { shouldAutoFocusModalInput, useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import type { BenefitDraft } from '../store/useAppStore';
 import type { Benefit, BenefitFrequency, Card } from '../types/models';
 import {
@@ -43,6 +44,9 @@ export function BenefitEditorModal({
   const [frequency, setFrequency] = useState<BenefitFrequency>('monthly');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+
+  useBodyScrollLock(open && Boolean(card));
 
   useEffect(() => {
     if (!open) return;
@@ -64,6 +68,11 @@ export function BenefitEditorModal({
       setNotes('');
     }
     setError(null);
+    if (shouldAutoFocusModalInput()) {
+      window.requestAnimationFrame(() => {
+        titleInputRef.current?.focus();
+      });
+    }
   }, [open, benefit]);
 
   useEffect(() => {
@@ -138,7 +147,11 @@ export function BenefitEditorModal({
         }
       }}
     >
-      <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white px-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl sm:p-5">
+        <div
+          aria-hidden="true"
+          className="mx-auto mb-3 h-1 w-9 rounded-full bg-slate-300 dark:bg-slate-700 sm:hidden"
+        />
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -156,7 +169,7 @@ export function BenefitEditorModal({
             type="button"
             onClick={onClose}
             aria-label="关闭弹窗"
-            className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="-mr-1.5 -mt-1 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 active:scale-95 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" />
           </button>
@@ -171,17 +184,17 @@ export function BenefitEditorModal({
               福利名称 <span className="text-rose-500">*</span>
             </label>
             <input
+              ref={titleInputRef}
               id="benefit-title-input"
               type="text"
               maxLength={80}
-              autoFocus
               value={title}
               onChange={(e) => {
                 setTitle(e.target.value);
                 if (error) setError(null);
               }}
               placeholder="例如：Uber Cash 月度额度"
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
             />
           </div>
 
@@ -205,7 +218,7 @@ export function BenefitEditorModal({
                   if (error) setError(null);
                 }}
                 placeholder="例如：50"
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-semibold text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
               />
             </div>
 
@@ -220,7 +233,7 @@ export function BenefitEditorModal({
                 id="benefit-currency-select"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:text-sm"
               >
                 {CURRENCY_OPTIONS.map((code) => (
                   <option key={code} value={code}>
@@ -302,7 +315,7 @@ export function BenefitEditorModal({
                   ? `默认等于面值 ${formatMoney(parsedFaceAmount, currency)}`
                   : '留空则默认等于面值'
               }
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
             />
           </div>
 
@@ -317,7 +330,7 @@ export function BenefitEditorModal({
               id="benefit-frequency-select"
               value={frequency}
               onChange={(e) => setFrequency(e.target.value as BenefitFrequency)}
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:text-sm"
             >
               {FREQUENCY_OPTIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
@@ -368,7 +381,7 @@ export function BenefitEditorModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="例如：需提前 Enroll，或限定合作商户"
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
             />
             {benefit?.presetNotes && (
               <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">

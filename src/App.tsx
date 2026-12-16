@@ -109,6 +109,11 @@ function CardPerkWorkspace() {
     } else {
       root.classList.remove('dark');
     }
+    root.style.colorScheme = isDark ? 'dark' : 'light';
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', isDark ? '#0f172a' : '#ffffff');
+    }
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, isDark ? 'dark' : 'light');
     } catch {
@@ -121,6 +126,15 @@ function CardPerkWorkspace() {
     [data, todayIso],
   );
 
+  const handleTabChange = (nextTab: NavTab) => {
+    if (nextTab === activeTab) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    setActiveTab(nextTab);
+    window.scrollTo(0, 0);
+  };
+
   const handleApplyUpdate = () => {
     setApplyingUpdate(true);
     void applyAppUpdate();
@@ -130,7 +144,7 @@ function CardPerkWorkspace() {
     <>
       <AppShell
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={handleTabChange}
         urgentBadgeCount={urgentBadgeCount}
         isDark={isDark}
         onToggleTheme={() => setIsDark((prev) => !prev)}
@@ -140,7 +154,7 @@ function CardPerkWorkspace() {
             onClick={() => setIcsModalOpen(true)}
             aria-label="导出日历提醒 (.ics)"
             title="导出日历提醒 (.ics)"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-all hover:bg-slate-100 hover:text-slate-900 active:scale-95 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
           >
             <CalendarPlus className="h-4 w-4" aria-hidden="true" />
           </button>

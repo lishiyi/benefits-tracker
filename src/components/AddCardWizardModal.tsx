@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -21,6 +21,7 @@ import {
 } from '../data/cardPresets';
 import { resolveCardPresetsForDate } from '../data/rotatingCategories';
 import { getDaysInMonth } from '../engine/cycleEngine';
+import { shouldAutoFocusModalInput, useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import type { BenefitDraft, CardDraft } from '../store/useAppStore';
 import { getBenefitCategoryMeta } from '../utils/benefitCategories';
 import { formatFrequencyLabel, formatMoney } from '../utils/formatters';
@@ -93,6 +94,18 @@ export function AddCardWizardModal({
   const [customColor, setCustomColor] = useState('#334155');
 
   const [error, setError] = useState<string | null>(null);
+  const customNameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useBodyScrollLock(open);
+
+  useEffect(() => {
+    if (!open || mode !== 'custom') return;
+    if (shouldAutoFocusModalInput()) {
+      window.requestAnimationFrame(() => {
+        customNameInputRef.current?.focus();
+      });
+    }
+  }, [open, mode]);
 
   useEffect(() => {
     if (!open) return;
@@ -274,9 +287,13 @@ export function AddCardWizardModal({
         }
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl">
+      <div className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl">
         {/* Modal Header */}
-        <div className="border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+        <div className="border-b border-slate-200 px-5 pt-3 pb-4 dark:border-slate-800 sm:py-4">
+          <div
+            aria-hidden="true"
+            className="mx-auto mb-3 h-1 w-9 rounded-full bg-slate-300 dark:bg-slate-700 sm:hidden"
+          />
           <div className="flex items-center justify-between gap-3">
             <h2
               id="add-card-wizard-title"
@@ -288,7 +305,7 @@ export function AddCardWizardModal({
               type="button"
               onClick={onClose}
               aria-label="关闭弹窗"
-              className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              className="-mr-1.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 active:scale-95 dark:hover:bg-slate-800 dark:hover:text-slate-200"
             >
               <X className="h-4 w-4" />
             </button>
@@ -330,7 +347,7 @@ export function AddCardWizardModal({
         </div>
 
         {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4">
           {mode === 'preset' ? (
             !selectedPreset ? (
               /* Step 1: Browse & Search Presets */
@@ -351,7 +368,7 @@ export function AddCardWizardModal({
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="搜索卡名、发卡行或福利关键词（如 Amex、Uber、酒店）..."
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-900 outline-none transition-colors focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-base text-slate-900 outline-none transition-colors focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
                   />
                 </div>
 
@@ -498,7 +515,7 @@ export function AddCardWizardModal({
                       value={presetNickname}
                       onChange={(e) => setPresetNickname(e.target.value)}
                       placeholder="例如：白金卡 #1 或 尾号 0001"
-                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
                     />
                   </div>
 
@@ -520,7 +537,7 @@ export function AddCardWizardModal({
                         setPresetAnnualFee(e.target.value);
                         if (error) setError(null);
                       }}
-                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                      className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-medium text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
                     />
                   </div>
 
@@ -538,7 +555,7 @@ export function AddCardWizardModal({
                           const maxD = getDaysInMonth(2024, nextM);
                           if (presetDay > maxD) setPresetDay(maxD);
                         }}
-                        className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:text-sm"
                       >
                         {MONTHS.map((m) => (
                           <option key={m} value={m}>
@@ -550,7 +567,7 @@ export function AddCardWizardModal({
                         aria-label="纪念日日期"
                         value={presetEffectiveDay}
                         onChange={(e) => setPresetDay(Number(e.target.value))}
-                        className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:text-sm"
                       >
                         {presetDayOptions.map((d) => (
                           <option key={d} value={d}>
@@ -723,17 +740,17 @@ export function AddCardWizardModal({
                     卡片名称 <span className="text-rose-500">*</span>
                   </label>
                   <input
+                    ref={customNameInputRef}
                     id="custom-card-name"
                     type="text"
                     maxLength={60}
-                    autoFocus
                     value={customName}
                     onChange={(e) => {
                       setCustomName(e.target.value);
                       if (error) setError(null);
                     }}
                     placeholder="例如：My Travel Rewards Card"
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
                   />
                 </div>
 
@@ -751,7 +768,7 @@ export function AddCardWizardModal({
                     value={customIssuer}
                     onChange={(e) => setCustomIssuer(e.target.value)}
                     placeholder="例如：Chase / Citi / 招商银行"
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
                   />
                 </div>
 
@@ -769,7 +786,7 @@ export function AddCardWizardModal({
                     value={customNickname}
                     onChange={(e) => setCustomNickname(e.target.value)}
                     placeholder="例如：尾号 0000"
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
                   />
                 </div>
 
@@ -791,7 +808,7 @@ export function AddCardWizardModal({
                       setCustomAnnualFee(e.target.value);
                       if (error) setError(null);
                     }}
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-medium text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
                   />
                 </div>
 
@@ -809,7 +826,7 @@ export function AddCardWizardModal({
                         const maxD = getDaysInMonth(2024, nextM);
                         if (customDay > maxD) setCustomDay(maxD);
                       }}
-                      className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:text-sm"
                     >
                       {MONTHS.map((m) => (
                         <option key={m} value={m}>
@@ -821,7 +838,7 @@ export function AddCardWizardModal({
                       aria-label="纪念日日期"
                       value={customEffectiveDay}
                       onChange={(e) => setCustomDay(Number(e.target.value))}
-                      className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:text-sm"
                     >
                       {customDayOptions.map((d) => (
                         <option key={d} value={d}>
@@ -867,7 +884,7 @@ export function AddCardWizardModal({
         </div>
 
         {/* Modal Footer */}
-        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3.5 dark:border-slate-800 dark:bg-slate-900/80">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-5 pt-3.5 pb-[calc(0.875rem+env(safe-area-inset-bottom))] dark:border-slate-800 dark:bg-slate-900/80 sm:py-3.5">
           <button
             type="button"
             onClick={onClose}

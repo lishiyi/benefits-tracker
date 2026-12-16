@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Check, X } from 'lucide-react';
 import { CARD_COLOR_SWATCHES } from '../data/cardPresets';
 import { getDaysInMonth } from '../engine/cycleEngine';
+import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import type { CardUpdatePatch } from '../store/useAppStore';
 import type { Card } from '../types/models';
 
@@ -37,6 +38,8 @@ export function CardEditorModal({ card, onClose, onSave }: CardEditorModalProps)
   const [annDay, setAnnDay] = useState(1);
   const [color, setColor] = useState('#334155');
   const [error, setError] = useState<string | null>(null);
+
+  useBodyScrollLock(Boolean(card));
 
   useEffect(() => {
     if (!card) return;
@@ -105,7 +108,11 @@ export function CardEditorModal({ card, onClose, onSave }: CardEditorModalProps)
         }
       }}
     >
-      <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-2xl border border-slate-200 bg-white px-5 pt-3 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-xl dark:border-slate-800 dark:bg-slate-900 sm:rounded-2xl sm:p-5">
+        <div
+          aria-hidden="true"
+          className="mx-auto mb-3 h-1 w-9 rounded-full bg-slate-300 dark:bg-slate-700 sm:hidden"
+        />
         <div className="flex items-center justify-between gap-3">
           <h2
             id="card-editor-title"
@@ -117,7 +124,7 @@ export function CardEditorModal({ card, onClose, onSave }: CardEditorModalProps)
             type="button"
             onClick={onClose}
             aria-label="关闭弹窗"
-            className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="-mr-1.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 active:scale-95 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <X className="h-4 w-4" />
           </button>
@@ -142,7 +149,7 @@ export function CardEditorModal({ card, onClose, onSave }: CardEditorModalProps)
                   if (error) setError(null);
                 }}
                 placeholder="例如：Amex Platinum"
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
               />
             </div>
 
@@ -160,7 +167,7 @@ export function CardEditorModal({ card, onClose, onSave }: CardEditorModalProps)
                 value={issuer}
                 onChange={(e) => setIssuer(e.target.value)}
                 placeholder="例如：American Express"
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
               />
             </div>
 
@@ -178,7 +185,7 @@ export function CardEditorModal({ card, onClose, onSave }: CardEditorModalProps)
                 value={nickname}
                 onChange={(e) => setNickname(e.target.value)}
                 placeholder="例如：白金卡 #1 / 尾号 0001"
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
               />
             </div>
 
@@ -200,7 +207,7 @@ export function CardEditorModal({ card, onClose, onSave }: CardEditorModalProps)
                   setAnnualFee(e.target.value);
                   if (error) setError(null);
                 }}
-                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base font-medium text-slate-900 tabular-nums outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white dark:focus:border-slate-300 sm:text-sm"
               />
             </div>
 
@@ -220,7 +227,7 @@ export function CardEditorModal({ card, onClose, onSave }: CardEditorModalProps)
                       setAnnDay(nextMax);
                     }
                   }}
-                  className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:text-sm"
                 >
                   {MONTHS.map((m) => (
                     <option key={m} value={m}>
@@ -232,7 +239,7 @@ export function CardEditorModal({ card, onClose, onSave }: CardEditorModalProps)
                   aria-label="纪念日日期"
                   value={effectiveDay}
                   onChange={(e) => setAnnDay(Number(e.target.value))}
-                  className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  className="rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-base text-slate-900 outline-none focus:border-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white sm:text-sm"
                 >
                   {dayOptions.map((d) => (
                     <option key={d} value={d}>

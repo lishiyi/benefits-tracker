@@ -91,11 +91,14 @@ export function VouchersView() {
 
       {/* Type Filter Chips */}
       {snapshot.summary.totalCount > 0 && (
-        <section aria-label="按类型筛选卡券" className="flex flex-wrap items-center gap-1.5">
+        <section
+          aria-label="按类型筛选卡券"
+          className="touch-chrome no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap"
+        >
           <button
             type="button"
             onClick={() => setTypeFilter('all')}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-all active:scale-[0.98] ${
               typeFilter === 'all'
                 ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                 : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -113,7 +116,7 @@ export function VouchersView() {
                 key={type}
                 type="button"
                 onClick={() => setTypeFilter(type)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition-all active:scale-[0.98] ${
                   selected
                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                     : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
@@ -200,7 +203,7 @@ export function VouchersView() {
             type="button"
             onClick={() => setShowHistory((prev) => !prev)}
             aria-expanded={isHistoryExpanded}
-            className="flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium text-slate-600 transition-colors hover:text-slate-900 dark:text-slate-300 dark:hover:text-white"
+            className="touch-chrome flex w-full items-center justify-between px-4 py-3 text-left text-sm font-medium text-slate-600 transition-colors hover:text-slate-900 active:opacity-80 dark:text-slate-300 dark:hover:text-white"
           >
             <span className="inline-flex items-center gap-2">
               {isHistoryExpanded ? (
