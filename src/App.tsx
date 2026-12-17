@@ -10,14 +10,17 @@ import { buildDashboardSnapshot } from './engine/dashboardEngine';
 import {
   applyAppUpdate,
   getAppUpdateState,
+  registerAutoReloadBlocker,
   subscribeAppUpdateState,
   type AppUpdateState,
 } from './pwa/registerSw';
 import { AppStoreProvider, useAppStore } from './store/useAppStore';
 import {
   DEFAULT_GOOGLE_AUTO_SYNC_DEBOUNCE_MS,
+  canAutoPush,
   createGoogleAutoSyncController,
   getGoogleDriveRuntimeSnapshot,
+  resetGoogleAutoSyncState,
   subscribeGoogleDriveRuntime,
   type GoogleAutoSyncController,
   type GoogleDriveRuntimeSnapshot,
@@ -40,9 +43,11 @@ function CardPerkWorkspace() {
     todayIso,
     loadStatus,
     isReadOnly,
+    storageError,
     detectedSchemaVersion,
     lastPresetSyncResult,
     dismissPresetSyncBanner,
+    acknowledgeRecovery,
   } = useAppStore();
   const [activeTab, setActiveTab] = useState<NavTab>('radar');
   const [isDark, setIsDark] = useState<boolean>(loadInitialDarkMode);
@@ -55,6 +60,8 @@ function CardPerkWorkspace() {
 
   const latestDataRef = useRef(data);
   latestDataRef.current = data;
+  const loadStatusRef = useRef(loadStatus);
+  loadStatusRef.current = loadStatus;
   const isReadOnlyRef = useRef(isReadOnly);
   isReadOnlyRef.current = isReadOnly;
   const isInitialDataMountRef = useRef(true);
@@ -74,10 +81,13 @@ function CardPerkWorkspace() {
     const controller = createGoogleAutoSyncController({
       debounceMs: DEFAULT_GOOGLE_AUTO_SYNC_DEBOUNCE_MS,
       getLatestData: () => latestDataRef.current,
+      getLoadStatus: () => loadStatusRef.current,
       isReadOnly: () => isReadOnlyRef.current,
     });
     autoSyncControllerRef.current = controller;
+    const unregisterReloadBlocker = registerAutoReloadBlocker(() => controller.hasPending());
     return () => {
+      unregisterReloadBlocker();
       controller.dispose();
       autoSyncControllerRef.current = null;
     };
@@ -85,17 +95,23 @@ function CardPerkWorkspace() {
 
   // Optional debounced auto-upload to Google Drive AppData when enabled and holding a valid in-memory token.
   useEffect(() => {
-    if (isInitialDataMountRef.current) {
+    if (!canAutoPush({ loadStatus, isReadOnly })) {
+      autoSyncControllerRef.current?.cancel();
+      if (loadStatus === 'recovered') {
+        // Surface explicit paused-recovered guidance when autoSync is enabled without ever pushing.
+        autoSyncControllerRef.current?.scheduleIfDirty();
+      }
       isInitialDataMountRef.current = false;
       return;
     }
-    if (isReadOnly) {
-      autoSyncControllerRef.current?.cancel();
+    if (isInitialDataMountRef.current) {
+      isInitialDataMountRef.current = false;
       return;
     }
     autoSyncControllerRef.current?.scheduleIfDirty();
   }, [
     data,
+    loadStatus,
     isReadOnly,
     gdriveRuntime.connected,
     gdriveRuntime.configVersion,
@@ -202,6 +218,50 @@ function CardPerkWorkspace() {
                 : '立即更新应用'
               : '刷新页面'}
           </button>
+        </div>
+      )}
+
+      {loadStatus === 'recovered' && (
+        <div
+          role="alert"
+          className="mb-4 flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/95 px-4 py-3 text-xs text-amber-950 shadow-2xs dark:border-amber-700/80 dark:bg-amber-950/60 dark:text-amber-100"
+        >
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert
+              className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+              aria-hidden="true"
+            />
+            <div className="space-y-0.5 leading-relaxed">
+              <p className="font-semibold">
+                检测到本地数据异常并已降级恢复，已暂停自动云端上传
+              </p>
+              <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90">
+                {storageError ? `${storageError} ` : ''}
+                为防止残缺或异常的本地数据自动覆盖云端完整备份，请优先前往「设置」从云端拉取备份，或确认当前本地数据无误后再恢复自动同步。
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {activeTab !== 'settings' && (
+              <button
+                type="button"
+                onClick={() => handleTabChange('settings')}
+                className="inline-flex items-center rounded-xl bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-amber-800 dark:bg-amber-500 dark:text-slate-950 dark:hover:bg-amber-400"
+              >
+                前往设置拉取备份
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                acknowledgeRecovery();
+                resetGoogleAutoSyncState();
+              }}
+              className="inline-flex items-center rounded-xl border border-amber-400/80 bg-white/80 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-100 dark:hover:bg-amber-900/60"
+            >
+              确认本地数据正常
+            </button>
+          </div>
         </div>
       )}
 

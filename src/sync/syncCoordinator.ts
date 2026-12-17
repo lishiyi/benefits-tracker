@@ -7,8 +7,9 @@ export type SyncProviderId = 'gdrive' | 'gist';
 
 /**
  * Resets sync baselines across ALL cloud providers and disables Google Drive auto-sync
- * before destructive local mutations (`CLEAR_ALL_DATA` and `LOAD_DEMO_DATA`), ensuring
- * empty or synthetic demo data can never auto-upload and silently clobber cloud backups.
+ * before destructive or full-replacement local mutations (`CLEAR_ALL_DATA`, `LOAD_DEMO_DATA`,
+ * and manual JSON backup imports), ensuring empty, synthetic demo, or older imported backup
+ * data can never auto-upload and silently clobber newer cloud backups.
  */
 export function resetSyncBaselinesForLocalReset(
   storage: StorageLike | null = getDefaultStorage(),

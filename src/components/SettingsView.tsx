@@ -40,6 +40,7 @@ import {
   validateAppDataBackup,
   type AppDataSummary,
 } from '../storage/backupValidator';
+import type { StorageLike } from '../storage/localStore';
 import { useAppStore } from '../store/useAppStore';
 import {
   GIST_CONFIG_STORAGE_KEY,
@@ -80,7 +81,10 @@ import {
   type SyncConflictEvaluation,
   type SyncOperationKind,
 } from '../sync/syncCommon';
-import { applyCrossProviderPullGuard } from '../sync/syncCoordinator';
+import {
+  applyCrossProviderPullGuard,
+  resetSyncBaselinesForLocalReset,
+} from '../sync/syncCoordinator';
 import { CURRENT_SCHEMA_VERSION, type AppData } from '../types/models';
 import { exportTextFile } from '../utils/fileExport';
 import { formatTimestamp } from '../utils/formatters';
@@ -138,6 +142,18 @@ function getSyncDirectionLabel(
     default:
       return '同步';
   }
+}
+
+export function applyBackupImportWithSyncGuard(
+  importedData: AppData,
+  replaceAppDataFn: (payload: AppData) => void,
+  storage?: StorageLike | null,
+): { disabledDriveAutoSync: boolean } {
+  // Disable Google Drive auto-sync and clear Drive + Gist baselines BEFORE applying imported JSON
+  // so older backups can never auto-upload 2.5s later and silently overwrite newer cloud data.
+  const guardResult = resetSyncBaselinesForLocalReset(storage);
+  replaceAppDataFn(importedData);
+  return guardResult;
 }
 
 export function SettingsView() {
@@ -703,10 +719,12 @@ export function SettingsView() {
 
   const handleConfirmImport = () => {
     if (!pendingImport) return;
-    replaceAppData(pendingImport.data);
+    applyBackupImportWithSyncGuard(pendingImport.data, replaceAppData);
+    setGdriveConfig(loadGoogleDriveConfig());
+    setGistConfig(loadGistConfig());
     setBackupBanner({
       tone: 'success',
-      message: `恢复成功！已导入 ${pendingImport.summary.cardCount} 张卡、${pendingImport.summary.benefitCount} 条福利、${pendingImport.summary.voucherCount} 张卡券。`,
+      message: `恢复成功！已导入 ${pendingImport.summary.cardCount} 张卡、${pendingImport.summary.benefitCount} 条福利、${pendingImport.summary.voucherCount} 张卡券。已暂停自动同步并重置同步基线，如需将导入数据同步至云端请手动点击上传。`,
     });
     setPasteJson('');
     setImportErrors([]);
@@ -848,7 +866,12 @@ export function SettingsView() {
                   aria-hidden="true"
                 />
                 <span className="font-semibold text-slate-900 dark:text-white">
-                  {gdriveRuntime.connected ? '已连接 Google 账号' : '未连接 Google 账号'}
+                  {gdriveRuntime.connected
+                    ? '已连接 Google 账号'
+                    : gdriveRuntime.authExpired ||
+                        gdriveRuntime.autoSyncState.status === 'paused-auth-expired'
+                      ? 'Google 授权已过期'
+                      : '未连接 Google 账号'}
                 </span>
               </div>
 
@@ -876,10 +899,18 @@ export function SettingsView() {
                   ) : (
                     <LogIn className="h-4 w-4" aria-hidden="true" />
                   )}
-                  {gdriveBusy === 'connect' ? '正在授权...' : '连接 Google 账号'}
+                  {gdriveBusy === 'connect'
+                    ? '正在授权...'
+                    : gdriveRuntime.authExpired ||
+                        gdriveRuntime.autoSyncState.status === 'paused-auth-expired'
+                      ? '重新连接 Google 账号'
+                      : '连接 Google 账号'}
                 </button>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  刷新页面后需重新点击授权以获取短期内存令牌
+                  {gdriveRuntime.authExpired ||
+                  gdriveRuntime.autoSyncState.status === 'paused-auth-expired'
+                    ? '短期内存令牌已过期，重新连接后即可恢复云端同步'
+                    : '刷新页面后需重新点击授权以获取短期内存令牌'}
                 </span>
               </div>
             ) : (

@@ -553,6 +553,72 @@ describe('appStoreReducer', () => {
 
     expect(afterConfirmSecond.data.benefitRecords[key]?.spentDate).toBe('2026-12-31');
   });
+
+  it('preserves recovered loadStatus during routine local edits and resets only on full replacement or explicit acknowledgement', () => {
+    const recoveredState: AppStoreState = {
+      data: createDemoAppData('2026-05-10'),
+      loadStatus: 'recovered',
+      storageError: 'Recovered from partially corrupt localStorage',
+    };
+
+    // Routine edits (including adding a card or voucher) MUST NOT clear 'recovered'
+    const afterAddVoucher = appStoreReducer(recoveredState, {
+      type: 'ADD_VOUCHER',
+      voucher: {
+        id: 'vch-recovered-1',
+        title: 'Demo Voucher',
+        type: 'gift-card',
+        value: 50,
+        currency: 'USD',
+        expirationDate: '2026-12-31',
+        status: 'active',
+      },
+      now: '2026-05-11T00:00:00.000Z',
+    });
+    expect(afterAddVoucher.loadStatus).toBe('recovered');
+
+    const afterAddCard = appStoreReducer(afterAddVoucher, {
+      type: 'ADD_CARD_WITH_BENEFITS',
+      card: {
+        id: 'card-recovered-1',
+        name: 'Sample Card',
+        issuer: 'Demo Bank',
+        nickname: '0000',
+        annualFee: 95,
+        anniversaryDate: '01-01',
+        color: '#0f172a',
+        archived: false,
+        createdAt: '2026-05-11T00:00:00.000Z',
+      },
+      benefits: [],
+      now: '2026-05-11T00:01:00.000Z',
+    });
+    expect(afterAddCard.loadStatus).toBe('recovered');
+
+    // Full cloud replacement via REPLACE_APP_DATA safely resets loadStatus to 'loaded'
+    const afterCloudReplace = appStoreReducer(afterAddCard, {
+      type: 'REPLACE_APP_DATA',
+      payload: createDemoAppData('2026-05-12'),
+    });
+    expect(afterCloudReplace.loadStatus).toBe('loaded');
+    expect(afterCloudReplace.storageError).toBeUndefined();
+
+    // Explicit user acknowledgement via ACKNOWLEDGE_RECOVERY resets 'recovered' -> 'loaded'
+    const afterAck = appStoreReducer(recoveredState, {
+      type: 'ACKNOWLEDGE_RECOVERY',
+    });
+    expect(afterAck.loadStatus).toBe('loaded');
+    expect(afterAck.storageError).toBeUndefined();
+
+    // ACKNOWLEDGE_RECOVERY must never unlock strict 'future-version' read-only mode
+    const futureState: AppStoreState = {
+      data: createDemoAppData('2026-05-10'),
+      loadStatus: 'future-version',
+      detectedSchemaVersion: 99,
+      storageError: 'Future schema detected',
+    };
+    expect(appStoreReducer(futureState, { type: 'ACKNOWLEDGE_RECOVERY' })).toBe(futureState);
+  });
 });
 
 

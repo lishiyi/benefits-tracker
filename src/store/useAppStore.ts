@@ -295,6 +295,9 @@ type AppStoreAction =
       now: string;
     }
   | {
+      type: 'ACKNOWLEDGE_RECOVERY';
+    }
+  | {
       type: 'SET_STORAGE_ERROR';
       error?: string;
     };
@@ -718,7 +721,8 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
     case 'ADD_VOUCHER': {
       return {
         ...state,
-        loadStatus: 'loaded',
+        // Never clear degraded 'recovered' status during routine local edits.
+        loadStatus: state.loadStatus === 'empty' ? 'loaded' : state.loadStatus,
         data: {
           ...state.data,
           lastModified: action.now,
@@ -825,7 +829,8 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
     case 'ADD_CARD_WITH_BENEFITS': {
       return {
         ...state,
-        loadStatus: 'loaded',
+        // Never clear degraded 'recovered' status during routine local edits.
+        loadStatus: state.loadStatus === 'empty' ? 'loaded' : state.loadStatus,
         data: {
           ...state.data,
           lastModified: action.now,
@@ -1144,6 +1149,17 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
       };
     }
 
+    case 'ACKNOWLEDGE_RECOVERY': {
+      if (state.loadStatus !== 'recovered') {
+        return state;
+      }
+      return {
+        ...state,
+        loadStatus: 'loaded',
+        storageError: undefined,
+      };
+    }
+
     case 'SET_STORAGE_ERROR': {
       return {
         ...state,
@@ -1201,6 +1217,7 @@ export interface AppStoreContextValue {
   updateBenefit: (benefitId: string, patch: BenefitUpdatePatch) => void;
   deleteBenefit: (benefitId: string) => void;
   replaceAppData: (payload: AppData) => void;
+  acknowledgeRecovery: () => void;
   loadDemoData: () => void;
   clearAllData: () => void;
 }
@@ -1675,6 +1692,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const acknowledgeRecovery = useCallback(() => {
+    dispatch({
+      type: 'ACKNOWLEDGE_RECOVERY',
+    });
+  }, []);
+
   const loadDemoData = useCallback(() => {
     if (state.loadStatus === 'future-version') {
       return;
@@ -1790,6 +1813,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       updateBenefit,
       deleteBenefit,
       replaceAppData,
+      acknowledgeRecovery,
       loadDemoData,
       clearAllData,
     }),
@@ -1828,6 +1852,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       updateBenefit,
       deleteBenefit,
       replaceAppData,
+      acknowledgeRecovery,
       loadDemoData,
       clearAllData,
     ],

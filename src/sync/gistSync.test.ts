@@ -140,18 +140,27 @@ describe('evaluateSyncConflict', () => {
     expect(conflictPush.reason).toBe('remote-newer');
   });
 
-  it('allows pull when remote is strictly newer and flags conflict when local is newer', () => {
+  it('allows pull onto empty local device without baseline and flags local-newer when non-empty local is newer', () => {
     const older = makeAppData('2026-12-10T10:00:00.000Z', 'Remote Card');
     const newerEmpty = makeAppData('2026-12-12T10:00:00.000Z');
+    const newerLocal = makeAppData('2026-12-12T10:00:00.000Z', 'Newer Local Card');
 
     const safePull = evaluateSyncConflict('pull', older, newerEmpty);
     expect(safePull.hasConflict).toBe(false);
     expect(safePull.inSync).toBe(false);
 
-    const conflictPull = evaluateSyncConflict('pull', newerEmpty, older);
+    // Fresh/empty local device pulling older cloud backup without baseline must succeed cleanly
+    const freshDevicePull = evaluateSyncConflict('pull', newerEmpty, older);
+    expect(freshDevicePull.hasConflict).toBe(false);
+    expect(freshDevicePull.inSync).toBe(false);
+    expect(freshDevicePull.isLocalEmpty).toBe(true);
+    expect(freshDevicePull.isRemoteEmpty).toBe(false);
+
+    // Non-empty local data that is newer than remote must still flag local-newer conflict
+    const conflictPull = evaluateSyncConflict('pull', newerLocal, older);
     expect(conflictPull.hasConflict).toBe(true);
     expect(conflictPull.reason).toBe('local-newer');
-    expect(conflictPull.isLocalEmpty).toBe(true);
+    expect(conflictPull.isLocalEmpty).toBe(false);
     expect(conflictPull.isRemoteEmpty).toBe(false);
   });
 

@@ -4,23 +4,27 @@ import {
   toCanonicalAppData,
   type AppDataSummary,
 } from '../storage/backupValidator';
-import type { StorageLike } from '../storage/localStore';
+import type { LoadAppDataResult, StorageLike } from '../storage/localStore';
 import type { AppData } from '../types/models';
 import {
   SYNC_BUSY_ERROR_MESSAGE,
   SYNC_DATA_FILENAME,
   acquireSyncLock,
   buildLocalChangedDuringPullConflict,
+  canAutoPush,
   computeAppDataContentHash,
   evaluateSyncConflict,
   getDefaultStorage,
   isSyncOperationInFlight,
   subscribeSyncLock,
   validateRemoteSyncPayload,
+  type AutoPushSafetyContext,
   type SyncActionDirection,
   type SyncConflictEvaluation,
   type SyncOperationKind,
 } from './syncCommon';
+
+export { canAutoPush, type AutoPushSafetyContext };
 
 /**
  * Isolated localStorage key for Google Drive sync metadata ONLY.
@@ -52,10 +56,13 @@ export type GoogleAutoSyncState =
   | { status: 'synced'; message: string; updatedAt: string }
   | { status: 'paused-conflict'; message: string; updatedAt: string }
   | { status: 'paused-auth-expired'; message: string; updatedAt: string }
+  | { status: 'paused-recovered'; message: string; updatedAt: string }
   | { status: 'paused-error'; message: string; updatedAt: string };
 
 export interface GoogleDriveRuntimeSnapshot {
   connected: boolean;
+  /** True when a previously valid in-memory OAuth token expired or was rejected (401) in this session. */
+  authExpired: boolean;
   expiresAt: number | null;
   configVersion: number;
   autoSyncState: GoogleAutoSyncState;
@@ -239,6 +246,7 @@ interface InMemoryTokenState {
 }
 
 let inMemoryToken: InMemoryTokenState | null = null;
+let lastTokenExpiredAt: number | null = null;
 let configVersionCounter = 0;
 let autoSyncState: GoogleAutoSyncState = { status: 'idle' };
 let gisLoadPromise: Promise<GisOAuth2Namespace> | null = null;
@@ -258,6 +266,7 @@ export function getGoogleAccessToken(nowMs: number = Date.now()): string | null 
     return null;
   }
   if (inMemoryToken.expiresAt - nowMs <= TOKEN_EXPIRY_BUFFER_MS) {
+    lastTokenExpiredAt = inMemoryToken.expiresAt;
     inMemoryToken = null;
     notifyRuntimeListeners();
     return null;
@@ -278,22 +287,30 @@ export function setInMemoryGoogleToken(accessToken: string, expiresAt: number): 
     return;
   }
   inMemoryToken = { accessToken: trimmed, expiresAt };
+  lastTokenExpiredAt = null;
+  if (autoSyncState.status === 'paused-auth-expired') {
+    autoSyncState = { status: 'idle' };
+  }
   notifyRuntimeListeners();
 }
 
 /** Clears the in-memory Google access token without touching localStorage metadata. */
 export function clearInMemoryGoogleToken(): void {
-  if (inMemoryToken !== null) {
+  if (inMemoryToken !== null || lastTokenExpiredAt !== null) {
     inMemoryToken = null;
+    lastTokenExpiredAt = null;
     notifyRuntimeListeners();
   }
 }
 
 export function getGoogleDriveRuntimeSnapshot(nowMs: number = Date.now()): GoogleDriveRuntimeSnapshot {
-  const valid =
-    inMemoryToken !== null && inMemoryToken.expiresAt - nowMs > TOKEN_EXPIRY_BUFFER_MS;
+  const isExpiredInMemory =
+    inMemoryToken !== null && inMemoryToken.expiresAt - nowMs <= TOKEN_EXPIRY_BUFFER_MS;
+  const valid = inMemoryToken !== null && !isExpiredInMemory;
+  const authExpired = isExpiredInMemory || lastTokenExpiredAt !== null;
   return {
     connected: valid,
+    authExpired,
     expiresAt: valid && inMemoryToken ? inMemoryToken.expiresAt : null,
     configVersion: configVersionCounter,
     autoSyncState,
@@ -791,7 +808,9 @@ function mapDriveHttpError(status: number, apiMessage?: string): string {
 }
 
 function handleUnauthorized(): void {
-  clearInMemoryGoogleToken();
+  lastTokenExpiredAt = inMemoryToken?.expiresAt ?? Date.now();
+  inMemoryToken = null;
+  notifyRuntimeListeners();
 }
 
 /** Searches `appDataFolder` for `cardperk-data.json`, preferring the most recently modified file. */
@@ -1505,6 +1524,7 @@ export const DEFAULT_GOOGLE_AUTO_SYNC_DEBOUNCE_MS = 2500;
 
 export interface GoogleAutoSyncControllerOptions {
   getLatestData: () => AppData;
+  getLoadStatus?: () => LoadAppDataResult['status'];
   isReadOnly?: () => boolean;
   debounceMs?: number;
   storage?: StorageLike | null;
@@ -1516,14 +1536,20 @@ export interface GoogleAutoSyncControllerOptions {
 export interface GoogleAutoSyncController {
   /** Evaluates current state and schedules a debounced auto-upload when dirty and eligible. */
   scheduleIfDirty: () => boolean;
+  /** Returns true when a debounced auto-push is queued or unpushed dirty edits await auto-sync. */
+  hasPending: () => boolean;
   /** Cancels any pending debounce timer without disposing subscriptions. */
   cancel: () => void;
   /** Disposes timers and runtime/mutex subscriptions. */
   dispose: () => void;
 }
 
+const RECOVERED_AUTO_SYNC_PAUSED_MESSAGE =
+  '本地数据处于降级恢复状态，已暂停自动上传以防覆盖云端备份；请先从云端拉取完整备份，或手动确认本地数据正常后再恢复同步。';
+
 /**
  * Framework-agnostic debounced auto-upload controller for Google Drive AppData:
+ * - Strictly enforces `canAutoPush` (`'recovered'` / `'future-version'` / read-only never auto-push).
  * - Strictly mutually exclusive with manual Drive/Gist operations via the module-level sync mutex.
  * - On `finally`, if `autoSync` remains enabled, no conflict/auth/error pause occurred, and the latest
  *   local content hash still differs from `lastSyncedHash`, automatically reschedules another upload
@@ -1550,22 +1576,56 @@ export function createGoogleAutoSyncController(
     }
   };
 
+  const getLoadStatus = (): LoadAppDataResult['status'] | undefined => options.getLoadStatus?.();
+
+  const isAutoPushAllowed = (): boolean =>
+    canAutoPush({
+      loadStatus: getLoadStatus(),
+      isReadOnly: options.isReadOnly?.(),
+    });
+
+  const surfaceRecoveredPauseIfNeeded = (storage: StorageLike | null, nowMs: number): void => {
+    if (getLoadStatus() !== 'recovered') {
+      return;
+    }
+    const config = loadGoogleDriveConfig(storage);
+    if (!config.autoSync) {
+      return;
+    }
+    const runtime = getGoogleDriveRuntimeSnapshot(nowMs);
+    if (runtime.autoSyncState.status !== 'paused-recovered') {
+      setGoogleAutoSyncState({
+        status: 'paused-recovered',
+        message: RECOVERED_AUTO_SYNC_PAUSED_MESSAGE,
+        updatedAt: resolveNow(),
+      });
+    }
+  };
+
   const executeAutoPush = (): void => {
     timerId = null;
-    if (disposed || options.isReadOnly?.()) {
+    if (disposed) {
       return;
     }
 
+    const nowMs = resolveNowMs();
     const storage = resolveStorage();
+    if (!isAutoPushAllowed()) {
+      pendingRescheduleOnUnlock = false;
+      surfaceRecoveredPauseIfNeeded(storage, nowMs);
+      return;
+    }
+
     const latestConfig = loadGoogleDriveConfig(storage);
     if (!latestConfig.autoSync) {
       return;
     }
 
-    const runtime = getGoogleDriveRuntimeSnapshot(resolveNowMs());
+    const runtime = getGoogleDriveRuntimeSnapshot(nowMs);
     if (
       runtime.autoSyncState.status === 'paused-conflict' ||
-      runtime.autoSyncState.status === 'paused-auth-expired'
+      runtime.autoSyncState.status === 'paused-auth-expired' ||
+      runtime.autoSyncState.status === 'paused-recovered'
     ) {
       return;
     }
@@ -1584,7 +1644,7 @@ export function createGoogleAutoSyncController(
       return;
     }
 
-    const token = getGoogleAccessToken(resolveNowMs());
+    const token = getGoogleAccessToken(nowMs);
     if (!token) {
       pausedForHash = snapshotHash;
       setGoogleAutoSyncState({
@@ -1658,7 +1718,7 @@ export function createGoogleAutoSyncController(
         }
       })
       .finally(() => {
-        if (disposed || options.isReadOnly?.()) {
+        if (disposed || !isAutoPushAllowed()) {
           return;
         }
         const postStorage = resolveStorage();
@@ -1669,6 +1729,7 @@ export function createGoogleAutoSyncController(
           !postConfig.autoSync ||
           postStatus === 'paused-conflict' ||
           postStatus === 'paused-auth-expired' ||
+          postStatus === 'paused-recovered' ||
           postStatus === 'paused-error'
         ) {
           return;
@@ -1681,12 +1742,20 @@ export function createGoogleAutoSyncController(
   };
 
   const scheduleIfDirty = (): boolean => {
-    if (disposed || options.isReadOnly?.()) {
+    if (disposed) {
       clearTimer();
       return false;
     }
 
+    const nowMs = resolveNowMs();
     const storage = resolveStorage();
+    if (!isAutoPushAllowed()) {
+      clearTimer();
+      pendingRescheduleOnUnlock = false;
+      surfaceRecoveredPauseIfNeeded(storage, nowMs);
+      return false;
+    }
+
     const config = loadGoogleDriveConfig(storage);
     if (!config.autoSync) {
       clearTimer();
@@ -1694,8 +1763,14 @@ export function createGoogleAutoSyncController(
       return false;
     }
 
-    const runtime = getGoogleDriveRuntimeSnapshot(resolveNowMs());
-    const pauseStatus = runtime.autoSyncState.status;
+    const runtime = getGoogleDriveRuntimeSnapshot(nowMs);
+    if (runtime.autoSyncState.status === 'paused-recovered') {
+      // Load status is now healthy again (after full data replacement or explicit user confirmation).
+      resetGoogleAutoSyncState();
+    }
+
+    const effectiveRuntime = getGoogleDriveRuntimeSnapshot(nowMs);
+    const pauseStatus = effectiveRuntime.autoSyncState.status;
     if (pauseStatus === 'paused-conflict' || pauseStatus === 'paused-auth-expired') {
       clearTimer();
       return false;
@@ -1711,10 +1786,11 @@ export function createGoogleAutoSyncController(
       return false;
     }
 
-    const token = getGoogleAccessToken(resolveNowMs());
+    const token = getGoogleAccessToken(nowMs);
     if (!token) {
       clearTimer();
-      if (runtime.connected) {
+      const postTokenRuntime = getGoogleDriveRuntimeSnapshot(nowMs);
+      if (effectiveRuntime.connected || effectiveRuntime.authExpired || postTokenRuntime.authExpired) {
         pausedForHash = currentHash;
         setGoogleAutoSyncState({
           status: 'paused-auth-expired',
@@ -1734,6 +1810,38 @@ export function createGoogleAutoSyncController(
     clearTimer();
     timerId = globalThis.setTimeout(executeAutoPush, debounceMs);
     return true;
+  };
+
+  const hasPending = (): boolean => {
+    if (disposed) {
+      return false;
+    }
+    if (timerId !== null || pendingRescheduleOnUnlock) {
+      return true;
+    }
+    if (!isAutoPushAllowed()) {
+      return false;
+    }
+    const config = loadGoogleDriveConfig(resolveStorage());
+    if (!config.autoSync) {
+      return false;
+    }
+    const runtime = getGoogleDriveRuntimeSnapshot(resolveNowMs());
+    const status = runtime.autoSyncState.status;
+    if (
+      !runtime.connected ||
+      status === 'paused-conflict' ||
+      status === 'paused-auth-expired' ||
+      status === 'paused-recovered' ||
+      status === 'paused-error'
+    ) {
+      return false;
+    }
+    const currentHash = computeAppDataContentHash(options.getLatestData());
+    if (pausedForHash === currentHash) {
+      return false;
+    }
+    return currentHash !== config.lastSyncedHash;
   };
 
   const unsubscribeRuntime = subscribeGoogleDriveRuntime((snapshot) => {
@@ -1762,6 +1870,7 @@ export function createGoogleAutoSyncController(
 
   return {
     scheduleIfDirty,
+    hasPending,
     cancel: () => {
       clearTimer();
       pendingRescheduleOnUnlock = false;

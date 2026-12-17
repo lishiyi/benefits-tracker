@@ -4,8 +4,31 @@ import {
   validateAppDataBackup,
   type AppDataSummary,
 } from '../storage/backupValidator';
-import type { StorageLike } from '../storage/localStore';
+import type { LoadAppDataResult, StorageLike } from '../storage/localStore';
 import type { AppData } from '../types/models';
+
+export interface AutoPushSafetyContext {
+  loadStatus?: LoadAppDataResult['status'];
+  isReadOnly?: boolean;
+}
+
+/**
+ * Unified safety gate determining whether local state is eligible for automatic cloud push.
+ * Invariant: degraded (`'recovered'`) or ahead-of-client (`'future-version'`) local data
+ * MUST NEVER automatically push to and overwrite cloud backups.
+ */
+export function canAutoPush(context?: AutoPushSafetyContext): boolean {
+  if (!context) {
+    return true;
+  }
+  if (context.isReadOnly) {
+    return false;
+  }
+  if (context.loadStatus === 'recovered' || context.loadStatus === 'future-version') {
+    return false;
+  }
+  return true;
+}
 
 /** Shared canonical filename used across all cloud sync providers. */
 export const SYNC_DATA_FILENAME = 'cardperk-data.json';
@@ -279,6 +302,8 @@ export function validateRemoteSyncPayload(
  *    - Only remote changed (`localHash === lastSyncedHash`) -> safe on `pull`; conflict on `push`.
  *    - Both changed relative to baseline -> ALWAYS `'diverged-both-modified'` regardless of timestamps.
  * 5. Fallback when `lastSyncedHash` is absent (first bind / legacy config / post-reset):
+ *    - Pulling into an empty local portfolio -> always safe (no local data can be lost; avoids
+ *      false `local-newer` conflicts from freshly generated `lastModified` timestamps on new devices).
  *    - Equal timestamps with different content -> `'diverged-same-timestamp'`.
  *    - Unfavorable timestamp direction -> `'remote-newer'` (push) or `'local-newer'` (pull).
  *    - Both sides non-empty with differing content -> `'uninitialized-divergence'` (never silently overwrite).
@@ -384,6 +409,16 @@ export function evaluateSyncConflict(
   }
 
   // Fallback without a sync baseline (first bind, legacy config, or post-reset/cross-provider switch).
+  // Pulling into an empty local portfolio has no local data at risk; allow before timestamp checks
+  // because freshly initialized empty AppData naturally carries a newer `lastModified` than cloud backups.
+  if (direction === 'pull' && comparison.isLocalEmpty) {
+    return {
+      ...baseFields,
+      hasConflict: false,
+      inSync: false,
+    };
+  }
+
   if (localMs === remoteMs) {
     return {
       ...baseFields,

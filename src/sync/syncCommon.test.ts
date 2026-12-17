@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CURRENT_SCHEMA_VERSION, type AppData, type Voucher } from '../types/models';
 import {
   acquireSyncLock,
+  canAutoPush,
   computeAppDataContentHash,
   evaluateSyncConflict,
   getActiveSyncOperation,
@@ -78,6 +79,39 @@ describe('syncCommon 3-way conflict evaluation & empty-portfolio guard', () => {
     });
     expect(withBaseline.hasConflict).toBe(true);
     expect(withBaseline.reason).toBe('empty-local-overwrite');
+  });
+
+  it('allows initial pull onto an empty device without baseline even when empty local lastModified is newer or equal, while preserving push empty-local-overwrite guard', () => {
+    const remote = makeAppData('2026-12-10T10:00:00.000Z', { cardName: 'Existing Cloud Card' });
+    const emptyNewerLocal = makeAppData('2026-12-16T22:00:00.000Z');
+    const emptySameTsLocal = makeAppData('2026-12-10T10:00:00.000Z');
+
+    const pullNewerEval = evaluateSyncConflict('pull', emptyNewerLocal, remote);
+    expect(pullNewerEval.hasConflict).toBe(false);
+    expect(pullNewerEval.inSync).toBe(false);
+    expect(pullNewerEval.reason).toBeUndefined();
+    expect(pullNewerEval.isLocalEmpty).toBe(true);
+    expect(pullNewerEval.isRemoteEmpty).toBe(false);
+
+    const pullSameTsEval = evaluateSyncConflict('pull', emptySameTsLocal, remote);
+    expect(pullSameTsEval.hasConflict).toBe(false);
+    expect(pullSameTsEval.inSync).toBe(false);
+    expect(pullSameTsEval.reason).toBeUndefined();
+
+    // Push direction must STILL strictly guard against overwriting non-empty cloud data with empty local data
+    const pushEval = evaluateSyncConflict('push', emptyNewerLocal, remote);
+    expect(pushEval.hasConflict).toBe(true);
+    expect(pushEval.reason).toBe('empty-local-overwrite');
+  });
+
+  it('enforces unified canAutoPush gate against recovered, future-version, and read-only states', () => {
+    expect(canAutoPush({ loadStatus: 'loaded', isReadOnly: false })).toBe(true);
+    expect(canAutoPush({ loadStatus: 'empty', isReadOnly: false })).toBe(true);
+    expect(canAutoPush({ loadStatus: 'migrated', isReadOnly: false })).toBe(true);
+
+    expect(canAutoPush({ loadStatus: 'recovered', isReadOnly: false })).toBe(false);
+    expect(canAutoPush({ loadStatus: 'future-version', isReadOnly: false })).toBe(false);
+    expect(canAutoPush({ loadStatus: 'loaded', isReadOnly: true })).toBe(false);
   });
 
   it('flags diverged-both-modified when two devices modify from the same lastSyncedHash regardless of newer lastModified', () => {

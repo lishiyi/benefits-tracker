@@ -11,12 +11,14 @@ import {
   createEmptyGoogleDriveConfig,
   createGoogleAutoSyncController,
   getGoogleAccessToken,
+  getGoogleDriveRuntimeSnapshot,
   isGoogleTokenValid,
   loadGoogleDriveConfig,
   patchGoogleDriveConfig,
   pullFromGoogleDrive,
   pushToGoogleDrive,
   requestGoogleAccessToken,
+  resetGoogleAutoSyncState,
   resolveGoogleClientId,
   revokeGoogleAccessToken,
   saveGoogleDriveConfig,
@@ -75,6 +77,7 @@ function createJsonResponse(body: unknown, status: number = 200): Response {
 
 afterEach(() => {
   clearInMemoryGoogleToken();
+  resetGoogleAutoSyncState();
   resetSyncLockForTesting();
   delete (globalThis as { google?: unknown }).google;
   vi.useRealTimers();
@@ -784,5 +787,156 @@ describe('googleDriveSync Drive API v3 operations (mocked fetch)', () => {
     }
     // Baseline must remain untouched because pull was NOT applied
     expect(loadGoogleDriveConfig(pullStorage).lastSyncedHash).toBe(computeAppDataContentHash(baseData));
+  });
+
+  it('8. strictly blocks auto-push when loadStatus is recovered or future-version, surfaces paused-recovered, and resumes after recovery is cleared', async () => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const baseData = makeAppData('2026-12-10T09:00:00.000Z', 'Cloud Card');
+    const degradedData = makeAppData('2026-12-16T10:00:00.000Z', 'Partial Recovered Card');
+    const recoveredFullData = makeAppData('2026-12-16T10:05:00.000Z', 'Confirmed Card');
+
+    saveGoogleDriveConfig(
+      {
+        fileId: 'file-recovered-1',
+        autoSync: true,
+        customClientId: '',
+        lastSyncedHash: computeAppDataContentHash(baseData),
+      },
+      storage,
+    );
+    const nowMs = 1_700_000_000_000;
+    setInMemoryGoogleToken('ya29.demo_recovered_token', nowMs + 3_600_000);
+
+    let currentData = degradedData;
+    let currentLoadStatus: 'loaded' | 'recovered' | 'future-version' = 'recovered';
+
+    const autoFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(baseData), { status: 200 }))
+      .mockResolvedValueOnce(
+        createJsonResponse({ id: 'file-recovered-1', modifiedTime: '2026-12-16T10:06:00.000Z' }),
+      );
+
+    const controller = createGoogleAutoSyncController({
+      debounceMs: 2500,
+      getLatestData: () => currentData,
+      getLoadStatus: () => currentLoadStatus,
+      storage,
+      fetchImpl: autoFetch,
+      now: () => '2026-12-16T10:06:00.000Z',
+      nowMs: () => nowMs,
+    });
+
+    // Degraded 'recovered' loadStatus MUST NEVER schedule or push, and must surface paused-recovered
+    expect(controller.scheduleIfDirty()).toBe(false);
+    expect(controller.hasPending()).toBe(false);
+    expect(getGoogleDriveRuntimeSnapshot(nowMs).autoSyncState.status).toBe('paused-recovered');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(autoFetch).not.toHaveBeenCalled();
+
+    // Even if a debounce timer was armed while healthy and loadStatus later degrades before firing,
+    // executeAutoPush MUST still block the upload.
+    currentLoadStatus = 'loaded';
+    expect(controller.scheduleIfDirty()).toBe(true);
+    expect(controller.hasPending()).toBe(true);
+    currentLoadStatus = 'recovered';
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(autoFetch).not.toHaveBeenCalled();
+    expect(getGoogleDriveRuntimeSnapshot(nowMs).autoSyncState.status).toBe('paused-recovered');
+
+    // 'future-version' is likewise strictly blocked
+    currentLoadStatus = 'future-version';
+    expect(controller.scheduleIfDirty()).toBe(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(autoFetch).not.toHaveBeenCalled();
+
+    // Once user pulls full backup or explicitly confirms recovery (loadStatus -> 'loaded'),
+    // paused-recovered clears and normal auto-sync resumes cleanly.
+    currentLoadStatus = 'loaded';
+    currentData = recoveredFullData;
+    expect(controller.scheduleIfDirty()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(autoFetch).toHaveBeenCalledTimes(2);
+    expect(loadGoogleDriveConfig(storage).lastSyncedHash).toBe(
+      computeAppDataContentHash(recoveredFullData),
+    );
+    expect(getGoogleDriveRuntimeSnapshot(nowMs).autoSyncState.status).toBe('synced');
+
+    controller.dispose();
+  });
+
+  it('9. transitions autoSyncState to paused-auth-expired when Google token naturally expires, and resumes cleanly after re-auth', async () => {
+    vi.useFakeTimers();
+    const storage = createMemoryStorage();
+    const baseData = makeAppData('2026-12-10T09:00:00.000Z', 'Base Card');
+    const editedData = makeAppData('2026-12-16T11:00:00.000Z', 'Edited After Expiry');
+
+    saveGoogleDriveConfig(
+      {
+        fileId: 'file-expiry-1',
+        autoSync: true,
+        customClientId: '',
+        lastSyncedHash: computeAppDataContentHash(baseData),
+      },
+      storage,
+    );
+
+    let nowMs = 1_700_000_000_000;
+    const initialExpiresAt = nowMs + 3_600_000;
+    setInMemoryGoogleToken('ya29.demo_expiring_token', initialExpiresAt);
+
+    let currentData = baseData;
+    const autoFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(serializeAppDataForBackup(baseData), { status: 200 }))
+      .mockResolvedValueOnce(
+        createJsonResponse({ id: 'file-expiry-1', modifiedTime: '2026-12-16T12:05:00.000Z' }),
+      );
+
+    const controller = createGoogleAutoSyncController({
+      debounceMs: 2500,
+      getLatestData: () => currentData,
+      getLoadStatus: () => 'loaded',
+      storage,
+      fetchImpl: autoFetch,
+      now: () => '2026-12-16T12:05:00.000Z',
+      nowMs: () => nowMs,
+    });
+
+    // Advance time past the 60s expiry buffer so the in-memory token naturally expires
+    nowMs = initialExpiresAt - 30_000;
+    currentData = editedData;
+
+    expect(controller.scheduleIfDirty()).toBe(false);
+    const expiredSnap = getGoogleDriveRuntimeSnapshot(nowMs);
+    expect(expiredSnap.connected).toBe(false);
+    expect(expiredSnap.authExpired).toBe(true);
+    expect(expiredSnap.autoSyncState.status).toBe('paused-auth-expired');
+    expect(autoFetch).not.toHaveBeenCalled();
+
+    // Re-authorizing clears paused-auth-expired and allows scheduling & uploading pending edits
+    setInMemoryGoogleToken('ya29.demo_refreshed_token', nowMs + 3_600_000);
+    const reconnectedSnap = getGoogleDriveRuntimeSnapshot(nowMs);
+    expect(reconnectedSnap.connected).toBe(true);
+    expect(reconnectedSnap.authExpired).toBe(false);
+    expect(reconnectedSnap.autoSyncState.status).toBe('idle');
+
+    expect(controller.scheduleIfDirty()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(autoFetch).toHaveBeenCalledTimes(2);
+    expect(loadGoogleDriveConfig(storage).lastSyncedHash).toBe(
+      computeAppDataContentHash(editedData),
+    );
+
+    // Explicit disconnect (revoke) must NOT falsely flag authExpired or paused-auth-expired on subsequent edits
+    await revokeGoogleAccessToken();
+    currentData = makeAppData('2026-12-16T12:10:00.000Z', 'Edited After Manual Disconnect');
+    expect(controller.scheduleIfDirty()).toBe(false);
+    const disconnectedSnap = getGoogleDriveRuntimeSnapshot(nowMs);
+    expect(disconnectedSnap.authExpired).toBe(false);
+    expect(disconnectedSnap.autoSyncState.status).toBe('idle');
+
+    controller.dispose();
   });
 });

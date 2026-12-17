@@ -1,3 +1,5 @@
+import { isSyncOperationInFlight } from '../sync/syncCommon';
+
 export interface VersionManifest {
   buildId: string;
   builtAt: string;
@@ -22,8 +24,10 @@ export const CURRENT_BUILD_ID = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUI
 export const CURRENT_BUILT_AT = typeof __APP_BUILT_AT__ === 'string' ? __APP_BUILT_AT__ : '';
 
 type UpdateListener = (state: AppUpdateState) => void;
+export type AutoReloadBlocker = () => boolean;
 
 const listeners = new Set<UpdateListener>();
+const autoReloadBlockers = new Set<AutoReloadBlocker>();
 let swRegistration: ServiceWorkerRegistration | null = null;
 let initialized = false;
 let inFlightCheck: Promise<AppUpdateState> | null = null;
@@ -55,10 +59,53 @@ export function subscribeAppUpdateState(listener: UpdateListener): () => void {
   };
 }
 
-async function fetchVersionManifest(): Promise<VersionManifest | null> {
+/**
+ * Registers a decoupled guard returning `true` when silent auto-reload should be deferred
+ * (e.g., pending debounced cloud auto-sync edits). Returns an unsubscribe function.
+ */
+export function registerAutoReloadBlocker(blocker: AutoReloadBlocker): () => void {
+  autoReloadBlockers.add(blocker);
+  return () => {
+    autoReloadBlockers.delete(blocker);
+  };
+}
+
+function hasActiveAutoReloadBlocker(): boolean {
+  for (const blocker of autoReloadBlockers) {
+    try {
+      if (blocker()) {
+        return true;
+      }
+    } catch {
+      // Conservatively defer silent reload if a guard throws.
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Resets module-level PWA update state and guards (intended strictly for unit tests). */
+export function resetAppUpdateStateForTesting(): void {
+  listeners.clear();
+  autoReloadBlockers.clear();
+  swRegistration = null;
+  initialized = false;
+  inFlightCheck = null;
+  lastAutoCheckAt = 0;
+  state = {
+    status: 'idle',
+    currentBuildId: CURRENT_BUILD_ID,
+    currentBuiltAt: CURRENT_BUILT_AT,
+  };
+}
+
+async function fetchVersionManifest(
+  fetchImpl: typeof fetch = fetch,
+  nowMs: number = Date.now(),
+): Promise<VersionManifest | null> {
   try {
     // Append cache-busting timestamp alongside `no-store` for iOS standalone WebKit reliability.
-    const response = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+    const response = await fetchImpl(`./version.json?t=${nowMs}`, { cache: 'no-store' });
     if (!response.ok) {
       return null;
     }
@@ -150,33 +197,43 @@ async function getActiveWorker(): Promise<ServiceWorker | null> {
   return null;
 }
 
+export interface CheckForAppUpdateOptions {
+  manual?: boolean;
+  allowAutoReload?: boolean;
+  /** Optional guard returning true when unpushed debounced auto-sync changes exist. */
+  hasPendingAutoSync?: () => boolean;
+  /** Internal/test overrides for deterministic verification. */
+  isProd?: boolean;
+  fetchImpl?: typeof fetch;
+  reload?: () => void;
+  nowMs?: number;
+}
+
 /**
  * Checks `version.json` for a newer deployment, silently pre-warms only changed
  * deltas via Service Worker `SYNC_DELTA`, and either auto-reloads cleanly (when
  * safe on cold launch / iOS PWA resume) or surfaces a ready-to-update prompt.
  */
-export function checkForAppUpdate(options?: {
-  manual?: boolean;
-  allowAutoReload?: boolean;
-}): Promise<AppUpdateState> {
-  if (!import.meta.env.PROD || typeof window === 'undefined') {
+export function checkForAppUpdate(options?: CheckForAppUpdateOptions): Promise<AppUpdateState> {
+  const isProd = options?.isProd ?? import.meta.env.PROD;
+  if (!isProd || (typeof window === 'undefined' && !options?.reload)) {
     return Promise.resolve(
       setState({
         status: 'up-to-date',
-        lastCheckedAt: new Date().toISOString(),
+        lastCheckedAt: new Date(options?.nowMs ?? Date.now()).toISOString(),
       }),
     );
   }
 
   const manual = options?.manual ?? false;
   const allowAutoReload = options?.allowAutoReload ?? true;
+  const nowMs = options?.nowMs ?? Date.now();
 
   if (!manual) {
-    const now = Date.now();
-    if (now - lastAutoCheckAt < AUTO_CHECK_COOLDOWN_MS) {
+    if (nowMs - lastAutoCheckAt < AUTO_CHECK_COOLDOWN_MS) {
       return Promise.resolve(state);
     }
-    lastAutoCheckAt = now;
+    lastAutoCheckAt = nowMs;
   }
 
   if (inFlightCheck) {
@@ -192,8 +249,8 @@ export function checkForAppUpdate(options?: {
         void swRegistration.update().catch(() => {});
       }
 
-      const manifest = await fetchVersionManifest();
-      const checkedAt = new Date().toISOString();
+      const manifest = await fetchVersionManifest(options?.fetchImpl, nowMs);
+      const checkedAt = new Date(nowMs).toISOString();
 
       if (!manifest) {
         return setState({ status: state.remoteManifest ? 'ready' : 'idle', lastCheckedAt: checkedAt });
@@ -223,11 +280,18 @@ export function checkForAppUpdate(options?: {
         allowAutoReload &&
         !manual &&
         !hasReloadedForBuild(manifest.buildId) &&
-        !isUserActivelyEditing();
+        !isUserActivelyEditing() &&
+        !isSyncOperationInFlight() &&
+        !hasActiveAutoReloadBlocker() &&
+        !(options?.hasPendingAutoSync?.() ?? false);
 
       if (canAutoReload) {
         markReloadedForBuild(manifest.buildId);
-        window.location.reload();
+        if (options?.reload) {
+          options.reload();
+        } else {
+          window.location.reload();
+        }
         return state;
       }
 
