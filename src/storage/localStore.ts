@@ -124,8 +124,27 @@ function isNonNegativeFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-function isValidIsoTimestamp(value: unknown): value is string {
-  return isNonEmptyString(value) && !Number.isNaN(Date.parse(value));
+const ISO_TIMESTAMP_REGEX =
+  /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
+/**
+ * Strictly validates an ISO 8601 timestamp with explicit timezone (`Z` or `±HH:MM`)
+ * and a real calendar date (rejecting non-ISO formats like `2026/12/01` and impossible dates like `2026-02-30`).
+ */
+export function isValidIsoTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const match = ISO_TIMESTAMP_REGEX.exec(value);
+  if (!match || !match[1]) {
+    return false;
+  }
+  try {
+    parseDateInput(match[1]);
+  } catch {
+    return false;
+  }
+  return !Number.isNaN(Date.parse(value));
 }
 
 function isValidCalendarDate(value: unknown): value is string {
@@ -611,10 +630,9 @@ function sanitizeAppData(
     }
   }
 
-  const lastModified =
-    typeof payload.lastModified === 'string' && payload.lastModified.length > 0
-      ? payload.lastModified
-      : fallbackNow;
+  const lastModified = isValidIsoTimestamp(payload.lastModified)
+    ? payload.lastModified
+    : fallbackNow;
 
   return {
     data: {

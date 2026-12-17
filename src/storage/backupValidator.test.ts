@@ -430,4 +430,23 @@ describe('backupValidator', () => {
       expect(legacyResult.data.cards[0]?.anniversaryDate).toBe('');
     }
   });
+
+  it('rejects non-ISO timestamps and throws a readable error during serializeAppDataForBackup self-check', () => {
+    for (const badTimestamp of ['invalid-date', '2026/12/01', '2026-02-30T00:00:00.000Z']) {
+      const badLastModified = {
+        ...createValidSampleAppData(),
+        lastModified: badTimestamp,
+      };
+      const validation = validateAppDataBackup(JSON.stringify(badLastModified));
+      expect(validation.ok).toBe(false);
+      if (!validation.ok) {
+        expect(validation.errors.some((e) => e.includes('lastModified'))).toBe(true);
+      }
+      expect(() => serializeAppDataForBackup(badLastModified)).toThrow(/自检未通过/);
+    }
+
+    const danglingBenefit = createValidSampleAppData();
+    danglingBenefit.benefits[0]!.cardId = 'missing-card-id';
+    expect(() => serializeAppDataForBackup(danglingBenefit)).toThrow(/自检未通过/);
+  });
 });

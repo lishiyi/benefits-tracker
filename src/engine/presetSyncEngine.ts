@@ -41,15 +41,44 @@ export interface PresetSyncOptions {
 
 type MatchKind = 'preset-id' | 'title' | 'legacy-title';
 
+type CoreBenefitField = 'title' | 'category' | 'amount' | 'currency' | 'frequency';
+
+const CORE_BENEFIT_FIELDS: readonly CoreBenefitField[] = [
+  'title',
+  'category',
+  'amount',
+  'currency',
+  'frequency',
+];
+
 function normalizeText(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
-function defaultCreateBenefitId(cardId: string, presetBenefitId: string, index: number): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `ben-${crypto.randomUUID()}`;
+/**
+ * Deterministic cross-device ID generator for newly added preset benefits.
+ * Ensures multiple devices running passive startup sync produce identical IDs and content hashes.
+ */
+function defaultCreateBenefitId(cardId: string, presetBenefitId: string, _index: number): string {
+  return `ben-${cardId}-${presetBenefitId}`;
+}
+
+/**
+ * Guarantees deterministic, collision-free benefit IDs without randomness.
+ * Existing benefit IDs are never altered; collisions append a stable numeric suffix (`-2`, `-3`, ...).
+ */
+function allocateUniqueBenefitId(baseId: string, usedBenefitIds: Set<string>): string {
+  if (!usedBenefitIds.has(baseId)) {
+    usedBenefitIds.add(baseId);
+    return baseId;
   }
-  return `ben-${cardId}-${presetBenefitId}-${index}`;
+  let suffix = 2;
+  while (usedBenefitIds.has(`${baseId}-${suffix}`)) {
+    suffix += 1;
+  }
+  const uniqueId = `${baseId}-${suffix}`;
+  usedBenefitIds.add(uniqueId);
+  return uniqueId;
 }
 
 /** Builds a normalized template snapshot from a `BenefitPreset`. */
@@ -173,9 +202,7 @@ function mergeBenefitWithPreset(
   const prevSnapshot = existing.presetSyncedSnapshot;
   const nextSnapshot = buildPresetSyncSnapshot(presetBenefit);
 
-  const shouldUpdateCoreField = (
-    field: 'title' | 'category' | 'amount' | 'currency' | 'frequency',
-  ): boolean => {
+  const shouldUpdateCoreField = (field: CoreBenefitField): boolean => {
     if (editedSet.has(field)) {
       return false;
     }
@@ -185,12 +212,9 @@ function mergeBenefitWithPreset(
       return templateChanged && !userDiverged;
     }
     // Legacy benefit without historical sync snapshot:
-    // Protect diverged `frequency` from forced reset (which would shift cycleKey and hide records)
-    // unless matched via an explicit template revamp (`legacy-title`).
-    if (field === 'frequency') {
-      return existing.frequency !== nextSnapshot.frequency && matchKind === 'legacy-title';
-    }
-    return existing[field] !== nextSnapshot[field];
+    // Protect all core fields from forced reset (preventing silent overwrite of pre-snapshot user edits
+    // or frequency shifts) unless matched via an explicit template revamp (`legacy-title`).
+    return existing[field] !== nextSnapshot[field] && matchKind === 'legacy-title';
   };
 
   const nextTitle = shouldUpdateCoreField('title') ? nextSnapshot.title : existing.title;
@@ -208,6 +232,26 @@ function mergeBenefitWithPreset(
     nextCurrency !== existing.currency ||
     nextFrequency !== existing.frequency;
 
+  // When backfilling a missing snapshot on a legacy benefit, record any core fields that already
+  // diverge from the current template in `userEditedFields` so future template upgrades never
+  // overwrite the user's pre-snapshot customizations.
+  const nextEditedSet = new Set<BenefitEditableField>(editedSet);
+  if (!prevSnapshot) {
+    const retainedCoreValues: Record<CoreBenefitField, string | number> = {
+      title: nextTitle,
+      category: nextCategory,
+      amount: nextAmount,
+      currency: nextCurrency,
+      frequency: nextFrequency,
+    };
+    for (const field of CORE_BENEFIT_FIELDS) {
+      if (retainedCoreValues[field] !== nextSnapshot[field]) {
+        nextEditedSet.add(field);
+      }
+    }
+  }
+  const userEditedFieldsChanged = nextEditedSet.size !== editedSet.size;
+
   // Never overwrite user `notes`; keep template usage guidance in `presetNotes`.
   const prevPresetNotes = existing.presetNotes?.trim() || undefined;
   const nextPresetNotes = nextSnapshot.notes;
@@ -220,6 +264,7 @@ function mergeBenefitWithPreset(
   const metadataChanged =
     existing.presetBenefitId !== presetBenefit.id ||
     presetNotesChanged ||
+    userEditedFieldsChanged ||
     !snapshotsEqual(prevSnapshot, nextSnapshot);
 
   const anyChange = coreFieldChanged || metadataChanged;
@@ -237,6 +282,9 @@ function mergeBenefitWithPreset(
     presetBenefitId: presetBenefit.id,
     presetSyncedSnapshot: nextSnapshot,
   };
+  if (nextEditedSet.size > 0) {
+    merged.userEditedFields = Array.from(nextEditedSet);
+  }
   if (nextPresetNotes) {
     merged.presetNotes = nextPresetNotes;
   } else {
@@ -277,6 +325,9 @@ export function syncAppDataWithPresets(
   let totalRemoved = 0;
   let anyStructuralChange = false;
   let newBenefitCounter = 0;
+
+  // Track all existing benefit IDs globally so newly added preset benefits never collide.
+  const usedBenefitIds = new Set<string>(data.benefits.map((b) => b.id));
 
   // Group existing benefits by cardId while keeping original order.
   const benefitsByCardId = new Map<string, Benefit[]>();
@@ -352,8 +403,10 @@ export function syncAppDataWithPresets(
         }
       } else if (!dismissedSet.has(presetBenefit.id)) {
         const snapshot = buildPresetSyncSnapshot(presetBenefit);
+        const candidateId = createBenefitId(card.id, presetBenefit.id, newBenefitCounter++);
+        const uniqueId = allocateUniqueBenefitId(candidateId, usedBenefitIds);
         newlyAddedForCard.push({
-          id: createBenefitId(card.id, presetBenefit.id, newBenefitCounter++),
+          id: uniqueId,
           cardId: card.id,
           title: presetBenefit.title,
           category: presetBenefit.category,

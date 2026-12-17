@@ -5,6 +5,7 @@ import {
   makeBenefitRecordKey,
   type AppData,
 } from '../types/models';
+import { computeAppDataContentHash } from '../sync/syncCommon';
 import { syncAppDataWithPresets } from './presetSyncEngine';
 
 const SAMPLE_PRESETS: readonly CardPreset[] = [
@@ -249,6 +250,13 @@ describe('syncAppDataWithPresets', () => {
           currency: 'USD',
           frequency: 'annual-calendar',
           presetBenefitId: 'sample-air-fee',
+          presetSyncedSnapshot: {
+            title: '年度航司杂费报销',
+            category: '旅行',
+            amount: 200,
+            currency: 'USD',
+            frequency: 'annual-calendar',
+          },
         },
       ],
       benefitRecords: {
@@ -347,6 +355,13 @@ describe('syncAppDataWithPresets', () => {
           currency: 'USD',
           frequency: 'semi-annual',
           presetBenefitId: 'pv-ben-1',
+          presetSyncedSnapshot: {
+            title: 'Sample Retail Credit',
+            category: '购物',
+            amount: 50,
+            currency: 'USD',
+            frequency: 'semi-annual',
+          },
         },
         {
           id: 'ben-pv-sync-2',
@@ -358,6 +373,13 @@ describe('syncAppDataWithPresets', () => {
           currency: 'USD',
           frequency: 'annual-calendar',
           presetBenefitId: 'pv-ben-2',
+          presetSyncedSnapshot: {
+            title: 'Sample Lounge Perk',
+            category: '娱乐',
+            amount: 80,
+            currency: 'USD',
+            frequency: 'annual-calendar',
+          },
         },
       ],
       benefitRecords: {},
@@ -615,5 +637,215 @@ describe('syncAppDataWithPresets', () => {
     // Template's own dining credit is added cleanly as a separate preset-linked benefit
     const presetDining = synced.data.benefits.find((b) => b.presetBenefitId === 'sample-dining');
     expect(presetDining?.id).toBe('ben-added-sample-dining');
+  });
+
+  it('generates identical deterministic benefit IDs and canonical content hashes across independent devices, with deterministic collision fallback', () => {
+    const deviceAInput = makeBaseAppData();
+    const deviceBInput = structuredClone(deviceAInput);
+
+    const syncA = syncAppDataWithPresets(deviceAInput, SAMPLE_PRESETS, {
+      now: '2026-12-16T00:00:00.000Z',
+    });
+    const syncB = syncAppDataWithPresets(deviceBInput, SAMPLE_PRESETS, {
+      now: '2026-12-16T00:00:00.000Z',
+    });
+
+    const addedA = syncA.data.benefits.find((b) => b.presetBenefitId === 'sample-dining');
+    const addedB = syncB.data.benefits.find((b) => b.presetBenefitId === 'sample-dining');
+    expect(addedA?.id).toBe('ben-card-1-sample-dining');
+    expect(addedB?.id).toBe('ben-card-1-sample-dining');
+    expect(computeAppDataContentHash(syncA.data)).toBe(computeAppDataContentHash(syncB.data));
+
+    // Existing benefit IDs must remain untouched
+    expect(syncA.data.benefits.find((b) => b.id === 'ben-existing-hotel')).toBeDefined();
+
+    // Deterministic collision fallback when target ID is already occupied
+    const collisionInput = makeBaseAppData();
+    collisionInput.benefits.push({
+      id: 'ben-card-1-sample-dining',
+      cardId: 'card-1',
+      title: 'Pre-existing Custom Benefit With Colliding ID',
+      category: '其他',
+      amount: 10,
+      currency: 'USD',
+      frequency: 'monthly',
+      isCustom: true,
+    });
+    const collisionSyncA = syncAppDataWithPresets(collisionInput, SAMPLE_PRESETS, {
+      now: '2026-12-16T00:00:00.000Z',
+    });
+    const collisionSyncB = syncAppDataWithPresets(structuredClone(collisionInput), SAMPLE_PRESETS, {
+      now: '2026-12-16T00:00:00.000Z',
+    });
+    const addedAfterCollisionA = collisionSyncA.data.benefits.find(
+      (b) => b.presetBenefitId === 'sample-dining',
+    );
+    const addedAfterCollisionB = collisionSyncB.data.benefits.find(
+      (b) => b.presetBenefitId === 'sample-dining',
+    );
+    expect(addedAfterCollisionA?.id).toBe('ben-card-1-sample-dining-2');
+    expect(addedAfterCollisionB?.id).toBe('ben-card-1-sample-dining-2');
+    expect(
+      collisionSyncA.data.benefits.find((b) => b.id === 'ben-card-1-sample-dining')?.isCustom,
+    ).toBe(true);
+    expect(computeAppDataContentHash(collisionSyncA.data)).toBe(
+      computeAppDataContentHash(collisionSyncB.data),
+    );
+  });
+
+  it('preserves user-customized core fields on legacy snapshotless benefits during initial backfill and subsequent template upgrades', () => {
+    const presetsV1: readonly CardPreset[] = [
+      {
+        id: 'preset-legacy-snapshotless',
+        name: 'Sample Legacy Card',
+        issuer: 'Sample Bank',
+        bankGroup: 'amex',
+        category: 'travel',
+        tagline: 'Synthetic card for legacy snapshot backfill',
+        annualFee: 500,
+        color: '#334155',
+        benefits: [
+          {
+            id: 'legacy-hotel-credit',
+            title: 'Annual Hotel Credit',
+            category: '酒店',
+            amount: 200,
+            currency: 'USD',
+            frequency: 'annual-calendar',
+            notes: 'Template v1 note',
+          },
+          {
+            id: 'legacy-dining-credit',
+            title: 'Monthly Dining Credit',
+            category: '餐饮',
+            amount: 20,
+            currency: 'USD',
+            frequency: 'monthly',
+          },
+        ],
+      },
+    ];
+
+    const initial: AppData = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      lastModified: '2026-01-01T00:00:00.000Z',
+      cards: [
+        {
+          id: 'card-legacy-1',
+          name: 'Sample Legacy Card',
+          issuer: 'Sample Bank',
+          nickname: '0000',
+          annualFee: 500,
+          anniversaryDate: '03-15',
+          color: '#334155',
+          archived: false,
+          createdAt: '2025-01-01T00:00:00.000Z',
+          presetId: 'preset-legacy-snapshotless',
+        },
+      ],
+      benefits: [
+        {
+          id: 'ben-legacy-hotel',
+          cardId: 'card-legacy-1',
+          title: 'My Custom Hotel Title', // user customized title before snapshot existed
+          category: '酒店', // untouched (matches v1)
+          amount: 150, // user customized amount before snapshot existed
+          currency: 'USD',
+          frequency: 'annual-calendar',
+          presetBenefitId: 'legacy-hotel-credit',
+        },
+        {
+          id: 'ben-legacy-dining',
+          cardId: 'card-legacy-1',
+          title: 'Monthly Dining Credit', // untouched (matches v1)
+          category: '娱乐', // user customized category before snapshot existed
+          amount: 20, // untouched (matches v1)
+          currency: 'USD',
+          frequency: 'monthly',
+          presetBenefitId: 'legacy-dining-credit',
+        },
+      ],
+      benefitRecords: {},
+      vouchers: [],
+    };
+
+    // First sync against v1: must NOT overwrite user's customized title/amount/category,
+    // only backfill presetSyncedSnapshot, presetNotes, and inferred userEditedFields.
+    const firstSync = syncAppDataWithPresets(initial, presetsV1, {
+      now: '2026-12-16T00:00:00.000Z',
+    });
+    expect(firstSync.changed).toBe(false);
+    expect(firstSync.data.lastModified).toBe('2026-01-01T00:00:00.000Z');
+
+    const hotelAfterV1 = firstSync.data.benefits.find((b) => b.id === 'ben-legacy-hotel');
+    expect(hotelAfterV1).toMatchObject({
+      title: 'My Custom Hotel Title',
+      category: '酒店',
+      amount: 150,
+      presetNotes: 'Template v1 note',
+      presetSyncedSnapshot: {
+        title: 'Annual Hotel Credit',
+        category: '酒店',
+        amount: 200,
+        currency: 'USD',
+        frequency: 'annual-calendar',
+        notes: 'Template v1 note',
+      },
+    });
+    expect(hotelAfterV1?.userEditedFields).toEqual(expect.arrayContaining(['title', 'amount']));
+    expect(hotelAfterV1?.userEditedFields).not.toContain('category');
+
+    const diningAfterV1 = firstSync.data.benefits.find((b) => b.id === 'ben-legacy-dining');
+    expect(diningAfterV1?.category).toBe('娱乐');
+    expect(diningAfterV1?.userEditedFields).toEqual(['category']);
+
+    // Second sync against upgraded template v2:
+    // Customized fields (hotel title/amount, dining category) must STAY untouched,
+    // while untouched fields (hotel category, dining amount) update cleanly.
+    const presetsV2: readonly CardPreset[] = [
+      {
+        ...presetsV1[0]!,
+        benefits: [
+          {
+            id: 'legacy-hotel-credit',
+            title: 'Upgraded Hotel Credit v2',
+            category: '旅行', // changed from 酒店 -> 旅行 (untouched by user -> should update)
+            amount: 300, // changed from 200 -> 300 (customized by user -> must NOT overwrite)
+            currency: 'USD',
+            frequency: 'annual-calendar',
+            notes: 'Template v2 note',
+          },
+          {
+            id: 'legacy-dining-credit',
+            title: 'Monthly Dining Credit',
+            category: '其他', // changed from 餐饮 -> 其他 (customized by user -> must NOT overwrite)
+            amount: 35, // changed from 20 -> 35 (untouched by user -> should update)
+            currency: 'USD',
+            frequency: 'monthly',
+          },
+        ],
+      },
+    ];
+
+    const secondSync = syncAppDataWithPresets(firstSync.data, presetsV2, {
+      now: '2026-12-17T00:00:00.000Z',
+    });
+    expect(secondSync.changed).toBe(true);
+    expect(secondSync.totalUpdated).toBe(2);
+
+    const hotelAfterV2 = secondSync.data.benefits.find((b) => b.id === 'ben-legacy-hotel');
+    expect(hotelAfterV2).toMatchObject({
+      title: 'My Custom Hotel Title',
+      amount: 150,
+      category: '旅行',
+      presetNotes: 'Template v2 note',
+    });
+
+    const diningAfterV2 = secondSync.data.benefits.find((b) => b.id === 'ben-legacy-dining');
+    expect(diningAfterV2).toMatchObject({
+      title: 'Monthly Dining Credit',
+      category: '娱乐',
+      amount: 35,
+    });
   });
 });

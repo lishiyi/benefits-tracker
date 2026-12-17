@@ -6,6 +6,7 @@ import {
 } from '../engine/cycleEngine';
 import {
   SCHEMA_MIGRATIONS,
+  isValidIsoTimestamp,
   migrateRawAppData,
   type MigrationRegistry,
 } from './localStore';
@@ -116,13 +117,6 @@ function isOptionalNonNegativeFiniteNumber(value: unknown): value is number | un
 
 function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === 'string';
-}
-
-function isValidIsoTimestamp(value: unknown): value is string {
-  if (!isNonEmptyString(value)) {
-    return false;
-  }
-  return !Number.isNaN(Date.parse(value));
 }
 
 function pushError(errors: string[], message: string): void {
@@ -284,9 +278,20 @@ export function toCanonicalAppData(data: AppData): AppData {
   };
 }
 
-/** Serializes canonical `AppData` as formatted JSON for local backup download or Gist upload. */
+/**
+ * Serializes canonical `AppData` as formatted JSON for local backup download or cloud upload.
+ * Self-checks the output with `validateAppDataBackup` so invalid payloads can never be
+ * silently exported or pushed to cloud storage.
+ */
 export function serializeAppDataForBackup(data: AppData): string {
-  return JSON.stringify(toCanonicalAppData(data), null, 2);
+  const json = JSON.stringify(toCanonicalAppData(data), null, 2);
+  const validation = validateAppDataBackup(json);
+  if (!validation.ok) {
+    throw new Error(
+      `无法导出或同步备份数据：数据自检未通过（${validation.errors.slice(0, 3).join('；')}）`,
+    );
+  }
+  return json;
 }
 
 /** Builds a dated backup filename, e.g. `cardperk-backup-2026-12-12.json`. */

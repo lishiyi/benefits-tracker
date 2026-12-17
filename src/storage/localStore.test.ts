@@ -10,6 +10,7 @@ import {
   backupCorruptRawData,
   clearAppData,
   createEmptyAppData,
+  isValidIsoTimestamp,
   loadAppData,
   loadAppDataWithStatus,
   parseAppDataJson,
@@ -17,6 +18,7 @@ import {
   type MigrationRegistry,
   type StorageLike,
 } from './localStore';
+import { serializeAppDataForBackup, validateAppDataBackup } from './backupValidator';
 
 function createMemoryStorage(
   initial: Record<string, string> = {},
@@ -405,5 +407,32 @@ describe('localStore', () => {
     const saved = saveAppData(createEmptyAppData(), throwingStorage);
     expect(saved.ok).toBe(false);
     expect(saved.error).toContain('QuotaExceededError');
+  });
+
+  it('sanitizes non-ISO lastModified values to fallbackNow so exported backups always pass validation', () => {
+    expect(isValidIsoTimestamp('2026-12-12T08:00:00.000Z')).toBe(true);
+    expect(isValidIsoTimestamp('2026-12-12T08:00:00+08:00')).toBe(true);
+    expect(isValidIsoTimestamp('invalid-date')).toBe(false);
+    expect(isValidIsoTimestamp('2026/12/01')).toBe(false);
+    expect(isValidIsoTimestamp('2026-02-30T00:00:00.000Z')).toBe(false);
+
+    const fallbackNow = '2026-12-16T10:00:00.000Z';
+    for (const dirtyTimestamp of ['invalid-date', '2026/12/01', '2026-02-30T00:00:00.000Z']) {
+      const raw = JSON.stringify({
+        ...createEmptyAppData(fallbackNow),
+        lastModified: dirtyTimestamp,
+      });
+
+      const parsed = parseAppDataJson(raw, { now: fallbackNow });
+      expect(parsed.status).toBe('loaded');
+      expect(parsed.data.lastModified).toBe(fallbackNow);
+
+      const exported = serializeAppDataForBackup(parsed.data);
+      const validated = validateAppDataBackup(exported);
+      expect(validated.ok).toBe(true);
+      if (validated.ok) {
+        expect(validated.data.lastModified).toBe(fallbackNow);
+      }
+    }
   });
 });

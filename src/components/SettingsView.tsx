@@ -663,7 +663,16 @@ export function SettingsView() {
   // --- Local JSON Export / Import ---
   const handleExportJson = async () => {
     const filename = buildBackupFilename(new Date());
-    const content = serializeAppDataForBackup(data);
+    let content: string;
+    try {
+      content = serializeAppDataForBackup(data);
+    } catch (err) {
+      setBackupBanner({
+        tone: 'error',
+        message: err instanceof Error ? err.message : '导出备份失败：当前数据未通过完整性自检。',
+      });
+      return;
+    }
     const result = await exportTextFile({
       content,
       filename,
