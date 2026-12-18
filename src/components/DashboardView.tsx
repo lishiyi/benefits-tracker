@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -23,7 +23,11 @@ import {
   evaluateCardRenewal,
   evaluateCardRenewals,
 } from '../engine/renewalEngine';
-import { useAppStore } from '../store/useAppStore';
+import { cloneBenefitRecord, useAppStore } from '../store/useAppStore';
+import {
+  makeBenefitRecordKey,
+  type BenefitRedemptionStatus,
+} from '../types/models';
 import {
   BENEFIT_CATEGORIES,
   type BenefitCategoryKey,
@@ -32,8 +36,15 @@ import { formatMoney } from '../utils/formatters';
 import { KpiBar } from './KpiBar';
 import { PartialRedeemModal } from './PartialRedeemModal';
 import { RadarFilterBar, type RadarGroupBy } from './RadarFilterBar';
+import {
+  DEFAULT_RADAR_GROUP_BY,
+  DEFAULT_RADAR_HIDE_ZERO_VALUED,
+  DEFAULT_RADAR_VALUATION_MODE,
+  RadarFilterSheet,
+} from './RadarFilterSheet';
 import { RadarItemCard } from './RadarItemCard';
 import { RenewalReviewModal } from './RenewalReviewModal';
+import { UndoToast, type UndoToastItem } from './UndoToast';
 
 export type UrgencySectionKey = 'urgent' | 'warning' | 'normal';
 
@@ -213,8 +224,10 @@ export function DashboardView() {
     revertBenefitPending,
     skipBenefit,
     restoreBenefit,
+    restoreBenefitRecordSnapshot,
     markVoucherUsed,
     restoreVoucher,
+    restoreVoucherSnapshot,
     upsertRenewalReview,
     deleteRenewalReview,
     loadDemoData,
@@ -226,6 +239,9 @@ export function DashboardView() {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [groupBy, setGroupBy] = useState<RadarGroupBy>(() => readRadarGroupBy());
   const [hideZeroValued, setHideZeroValued] = useState<boolean>(() => readHideZeroValued());
+  const [filterSheetOpen, setFilterSheetOpen] = useState<boolean>(false);
+  const [undoToast, setUndoToast] = useState<UndoToastItem | null>(null);
+  const undoToastSeqRef = useRef<number>(0);
   const [awaitingExpanded, setAwaitingExpanded] = useState<boolean>(true);
   const [resolvedExpanded, setResolvedExpanded] = useState<boolean>(false);
   const [partialTarget, setPartialTarget] = useState<BenefitRadarItem | null>(null);
@@ -236,6 +252,19 @@ export function DashboardView() {
     readCollapsedSections(),
   );
   const [collapsedCategories, setCollapsedCategories] = useState<BenefitCategoryKey[]>([]);
+
+  const showUndoToast = useCallback((message: string, onUndo: () => void) => {
+    undoToastSeqRef.current += 1;
+    setUndoToast({
+      id: undoToastSeqRef.current,
+      message,
+      onUndo,
+    });
+  }, []);
+
+  const dismissUndoToast = useCallback(() => {
+    setUndoToast(null);
+  }, []);
 
   const snapshot = useMemo(
     () =>
@@ -316,6 +345,14 @@ export function DashboardView() {
     });
   };
 
+  const handleResetFilterSheetDefaults = () => {
+    setSelectedCardId('all');
+    handleGroupByChange(DEFAULT_RADAR_GROUP_BY);
+    setValuationMode(DEFAULT_RADAR_VALUATION_MODE);
+    setHideZeroValued(DEFAULT_RADAR_HIDE_ZERO_VALUED);
+    writeHideZeroValued(DEFAULT_RADAR_HIDE_ZERO_VALUED);
+  };
+
   const handleToggleSection = (key: UrgencySectionKey) => {
     if (isFilteredByCardOrCategory) {
       return;
@@ -340,17 +377,50 @@ export function DashboardView() {
     setExpandedItemId((prev) => (prev === itemId ? null : itemId));
   };
 
+  const captureBenefitSnapshot = (benefitId: string, cycleKey: string) =>
+    cloneBenefitRecord(data.benefitRecords[makeBenefitRecordKey(benefitId, cycleKey)]);
+
   const handleRedeemFull = (item: BenefitRadarItem) => {
+    const prevRecord = captureBenefitSnapshot(item.benefit.id, item.cycle.cycleKey);
     redeemBenefitFull(item.benefit.id, item.cycle.cycleKey, item.benefit.amount);
+    showUndoToast(`已标记「${item.benefit.title}」全额已到账`, () => {
+      restoreBenefitRecordSnapshot(item.benefit.id, item.cycle.cycleKey, prevRecord);
+    });
+  };
+
+  const handleConfirmPartialRedeem = (
+    benefitId: string,
+    cycleKey: string,
+    deltaAmount: number,
+    note?: string,
+    options?: { status?: BenefitRedemptionStatus; spentDate?: string },
+  ) => {
+    const prevRecord = captureBenefitSnapshot(benefitId, cycleKey);
+    const targetBenefit = data.benefits.find((b) => b.id === benefitId);
+    redeemBenefitPartial(benefitId, cycleKey, deltaAmount, note, options);
+    const title = targetBenefit?.title ?? '该福利';
+    const currency = targetBenefit?.currency ?? 'USD';
+    const actionLabel = options?.status === 'pending' ? '记待到账' : '核销';
+    showUndoToast(`已${actionLabel}「${title}」${formatMoney(deltaAmount, currency)}`, () => {
+      restoreBenefitRecordSnapshot(benefitId, cycleKey, prevRecord);
+    });
   };
 
   const handleMarkPending = (item: BenefitRadarItem) => {
+    const prevRecord = captureBenefitSnapshot(item.benefit.id, item.cycle.cycleKey);
     const targetAmount = item.remainingAmount > 0 ? item.remainingAmount : item.benefit.amount;
     markBenefitPending(item.benefit.id, item.cycle.cycleKey, targetAmount);
+    showUndoToast(`已标记「${item.benefit.title}」待到账`, () => {
+      restoreBenefitRecordSnapshot(item.benefit.id, item.cycle.cycleKey, prevRecord);
+    });
   };
 
   const handleConfirmPending = (item: BenefitRadarItem) => {
+    const prevRecord = captureBenefitSnapshot(item.benefit.id, item.cycle.cycleKey);
     confirmBenefitPending(item.benefit.id, item.cycle.cycleKey);
+    showUndoToast(`已确认「${item.benefit.title}」到账`, () => {
+      restoreBenefitRecordSnapshot(item.benefit.id, item.cycle.cycleKey, prevRecord);
+    });
   };
 
   const handleRevertPending = (item: BenefitRadarItem) => {
@@ -358,7 +428,11 @@ export function DashboardView() {
   };
 
   const handleSkipBenefit = (item: BenefitRadarItem) => {
+    const prevRecord = captureBenefitSnapshot(item.benefit.id, item.cycle.cycleKey);
     skipBenefit(item.benefit.id, item.cycle.cycleKey);
+    showUndoToast(`已跳过本周期「${item.benefit.title}」`, () => {
+      restoreBenefitRecordSnapshot(item.benefit.id, item.cycle.cycleKey, prevRecord);
+    });
   };
 
   const handleRestoreBenefit = (item: BenefitRadarItem) => {
@@ -366,7 +440,11 @@ export function DashboardView() {
   };
 
   const handleMarkVoucherUsed = (item: VoucherRadarItem) => {
+    const prevStatus = item.voucher.status;
     markVoucherUsed(item.voucher.id);
+    showUndoToast(`已核销卡券「${item.voucher.title}」`, () => {
+      restoreVoucherSnapshot(item.voucher.id, prevStatus);
+    });
   };
 
   const handleRestoreVoucher = (item: VoucherRadarItem) => {
@@ -429,10 +507,10 @@ export function DashboardView() {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5 sm:space-y-3">
       {/* Demo Data Banner (Temporary helper for quick preview) */}
       {isDemoDataLoaded && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 sm:px-3.5 sm:py-2.5">
           <span className="inline-flex items-center gap-1.5">
             <Database className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
             当前为演示体验数据（全部为虚构占位数据，仅保存在本地浏览器）。
@@ -460,6 +538,7 @@ export function DashboardView() {
         valuationMode={valuationMode}
         onValuationModeChange={setValuationMode}
         hasCustomValuation={snapshot.hasCustomValuation}
+        onOpenFilterSheet={() => setFilterSheetOpen(true)}
       />
 
       {/* Compact Annual Fee Renewal Review Banner */}
@@ -622,11 +701,13 @@ export function DashboardView() {
         onCategoryChange={setSelectedCategory}
         groupBy={groupBy}
         onGroupByChange={handleGroupByChange}
+        valuationMode={valuationMode}
         hideZeroValued={hideZeroValued}
         onToggleHideZeroValued={handleToggleHideZeroValued}
         zeroValuedCount={snapshot.zeroValuedActiveCount}
         pendingCreditCount={snapshot.pendingCreditCount}
         overduePendingCount={snapshot.overduePendingCount}
+        onOpenFilterSheet={() => setFilterSheetOpen(true)}
       />
 
       {/* Pending Credit Filter View ("待到账") */}
@@ -953,7 +1034,7 @@ export function DashboardView() {
       <PartialRedeemModal
         item={partialTarget}
         onClose={() => setPartialTarget(null)}
-        onConfirm={redeemBenefitPartial}
+        onConfirm={handleConfirmPartialRedeem}
       />
 
       {/* Annual Fee Renewal Review Modal */}
@@ -963,6 +1044,27 @@ export function DashboardView() {
         onSave={upsertRenewalReview}
         onDeleteReview={deleteRenewalReview}
       />
+
+      {/* Mobile Filter & View Bottom Sheet */}
+      <RadarFilterSheet
+        isOpen={filterSheetOpen}
+        onClose={() => setFilterSheetOpen(false)}
+        cards={snapshot.activeCards}
+        selectedCardId={effectiveCardId}
+        onCardChange={setSelectedCardId}
+        groupBy={groupBy}
+        onGroupByChange={handleGroupByChange}
+        valuationMode={valuationMode}
+        onValuationModeChange={setValuationMode}
+        hasCustomValuation={snapshot.hasCustomValuation}
+        hideZeroValued={hideZeroValued}
+        onToggleHideZeroValued={handleToggleHideZeroValued}
+        zeroValuedCount={snapshot.zeroValuedActiveCount}
+        onResetDefaults={handleResetFilterSheetDefaults}
+      />
+
+      {/* Global 4-Second Undo Toast */}
+      <UndoToast toast={undoToast} onDismiss={dismissUndoToast} />
     </div>
   );
 }

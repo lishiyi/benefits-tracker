@@ -198,6 +198,13 @@ type AppStoreAction =
       now: string;
     }
   | {
+      type: 'RESTORE_BENEFIT_RECORD_SNAPSHOT';
+      benefitId: string;
+      cycleKey: string;
+      record: BenefitRecord | undefined;
+      now: string;
+    }
+  | {
       type: 'SET_VOUCHER_STATUS';
       voucherId: string;
       status: VoucherStatus;
@@ -304,6 +311,20 @@ type AppStoreAction =
 
 function roundCurrency(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+export function cloneBenefitRecord(
+  record: BenefitRecord | undefined,
+): BenefitRecord | undefined {
+  if (!record) {
+    return undefined;
+  }
+  return {
+    ...record,
+    ...(record.entries
+      ? { entries: record.entries.map((entry) => ({ ...entry })) }
+      : {}),
+  };
 }
 
 function extractRecordEntries(existing: BenefitRecord | undefined): BenefitRedemptionEntry[] {
@@ -694,6 +715,25 @@ export function appStoreReducer(state: AppStoreState, action: AppStoreAction): A
         delete nextRecords[key];
       }
 
+      return {
+        ...state,
+        data: {
+          ...state.data,
+          lastModified: action.now,
+          benefitRecords: nextRecords,
+        },
+      };
+    }
+
+    case 'RESTORE_BENEFIT_RECORD_SNAPSHOT': {
+      const key = makeBenefitRecordKey(action.benefitId, action.cycleKey);
+      const nextRecords = { ...state.data.benefitRecords };
+      const cloned = cloneBenefitRecord(action.record);
+      if (cloned) {
+        nextRecords[key] = cloned;
+      } else {
+        delete nextRecords[key];
+      }
       return {
         ...state,
         data: {
@@ -1202,8 +1242,14 @@ export interface AppStoreContextValue {
   revertBenefitPending: (benefitId: string, cycleKey: string, entryIndex?: number) => void;
   skipBenefit: (benefitId: string, cycleKey: string) => void;
   restoreBenefit: (benefitId: string, cycleKey: string) => void;
+  restoreBenefitRecordSnapshot: (
+    benefitId: string,
+    cycleKey: string,
+    record: BenefitRecord | undefined,
+  ) => void;
   markVoucherUsed: (voucherId: string) => void;
   restoreVoucher: (voucherId: string) => void;
+  restoreVoucherSnapshot: (voucherId: string, status: VoucherStatus) => void;
   addVoucher: (draft: VoucherDraft) => string;
   updateVoucher: (voucherId: string, patch: VoucherUpdatePatch) => void;
   deleteVoucher: (voucherId: string) => void;
@@ -1396,6 +1442,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const restoreBenefitRecordSnapshot = useCallback(
+    (benefitId: string, cycleKey: string, record: BenefitRecord | undefined) => {
+      dispatch({
+        type: 'RESTORE_BENEFIT_RECORD_SNAPSHOT',
+        benefitId,
+        cycleKey,
+        record,
+        now: new Date().toISOString(),
+      });
+    },
+    [],
+  );
+
   const markVoucherUsed = useCallback((voucherId: string) => {
     dispatch({
       type: 'SET_VOUCHER_STATUS',
@@ -1422,6 +1481,15 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     },
     [state.data.vouchers],
   );
+
+  const restoreVoucherSnapshot = useCallback((voucherId: string, status: VoucherStatus) => {
+    dispatch({
+      type: 'SET_VOUCHER_STATUS',
+      voucherId,
+      status,
+      now: new Date().toISOString(),
+    });
+  }, []);
 
   const addVoucher = useCallback((draft: VoucherDraft): string => {
     const now = new Date().toISOString();
@@ -1798,8 +1866,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       revertBenefitPending,
       skipBenefit,
       restoreBenefit,
+      restoreBenefitRecordSnapshot,
       markVoucherUsed,
       restoreVoucher,
+      restoreVoucherSnapshot,
       addVoucher,
       updateVoucher,
       deleteVoucher,
@@ -1837,8 +1907,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       revertBenefitPending,
       skipBenefit,
       restoreBenefit,
+      restoreBenefitRecordSnapshot,
       markVoucherUsed,
       restoreVoucher,
+      restoreVoucherSnapshot,
       addVoucher,
       updateVoucher,
       deleteVoucher,

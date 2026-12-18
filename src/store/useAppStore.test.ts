@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDemoAppData } from '../data/demoData';
 import { makeBenefitRecordKey } from '../types/models';
-import { appStoreReducer, type AppStoreState } from './useAppStore';
+import { appStoreReducer, cloneBenefitRecord, type AppStoreState } from './useAppStore';
 
 function createInitialState(): AppStoreState {
   return {
@@ -619,6 +619,144 @@ describe('appStoreReducer', () => {
     };
     expect(appStoreReducer(futureState, { type: 'ACKNOWLEDGE_RECOVERY' })).toBe(futureState);
   });
+
+  it('precisely undoes full redemption back to prior $20 partial redemption without clearing history', () => {
+    const state = createInitialState();
+    const benefitId = 'demo-ben-rideshare';
+    const cycleKey = '2026-05';
+    const key = makeBenefitRecordKey(benefitId, cycleKey);
+
+    // Step 1: Partial redeem $20 (on a $50-style flow)
+    const afterPartial = appStoreReducer(state, {
+      type: 'REDEEM_BENEFIT_PARTIAL',
+      benefitId,
+      cycleKey,
+      deltaAmount: 20,
+      note: 'Airport ride',
+      now: '2026-05-10T10:00:00.000Z',
+    });
+    expect(afterPartial.data.benefitRecords[key]?.usedAmount).toBe(20);
+    const snapshotBeforeFull = cloneBenefitRecord(afterPartial.data.benefitRecords[key]);
+
+    // Step 2: One-click full redeem ($50)
+    const afterFull = appStoreReducer(afterPartial, {
+      type: 'REDEEM_BENEFIT_FULL',
+      benefitId,
+      cycleKey,
+      amount: 50,
+      now: '2026-05-10T10:05:00.000Z',
+    });
+    expect(afterFull.data.benefitRecords[key]?.usedAmount).toBe(50);
+
+    // Step 3: Undo via snapshot restore -> must return to exact $20 & note, and advance lastModified
+    const afterUndo = appStoreReducer(afterFull, {
+      type: 'RESTORE_BENEFIT_RECORD_SNAPSHOT',
+      benefitId,
+      cycleKey,
+      record: snapshotBeforeFull,
+      now: '2026-05-10T10:05:03.000Z',
+    });
+    expect(afterUndo.data.lastModified).toBe('2026-05-10T10:05:03.000Z');
+    expect(afterUndo.data.benefitRecords[key]).toEqual({
+      benefitId,
+      cycleKey,
+      usedAmount: 20,
+      skipped: false,
+      updatedAt: '2026-05-10T10:00:00.000Z',
+      note: 'Airport ride',
+    });
+  });
+
+  it('precisely undoes pending -> confirm back to pending state with original entries', () => {
+    const state = createInitialState();
+    const benefitId = 'demo-ben-rideshare';
+    const cycleKey = '2026-05';
+    const key = makeBenefitRecordKey(benefitId, cycleKey);
+
+    const afterPending = appStoreReducer(state, {
+      type: 'MARK_BENEFIT_PENDING',
+      benefitId,
+      cycleKey,
+      deltaAmount: 15,
+      spentDate: '2026-05-08',
+      note: 'Pending statement credit',
+      now: '2026-05-10T11:00:00.000Z',
+    });
+    expect(afterPending.data.benefitRecords[key]?.status).toBe('pending');
+    const snapshotBeforeConfirm = cloneBenefitRecord(afterPending.data.benefitRecords[key]);
+
+    const afterConfirm = appStoreReducer(afterPending, {
+      type: 'CONFIRM_BENEFIT_PENDING',
+      benefitId,
+      cycleKey,
+      now: '2026-05-10T11:05:00.000Z',
+    });
+    expect(afterConfirm.data.benefitRecords[key]?.status).toBe('posted');
+
+    const afterUndo = appStoreReducer(afterConfirm, {
+      type: 'RESTORE_BENEFIT_RECORD_SNAPSHOT',
+      benefitId,
+      cycleKey,
+      record: snapshotBeforeConfirm,
+      now: '2026-05-10T11:05:02.000Z',
+    });
+    expect(afterUndo.data.lastModified).toBe('2026-05-10T11:05:02.000Z');
+    expect(afterUndo.data.benefitRecords[key]?.status).toBe('pending');
+    expect(afterUndo.data.benefitRecords[key]?.spentDate).toBe('2026-05-08');
+    expect(afterUndo.data.benefitRecords[key]?.entries).toHaveLength(1);
+    expect(afterUndo.data.benefitRecords[key]?.entries?.[0]?.status).toBe('pending');
+  });
+
+  it('precisely undoes skip back to undefined when no prior record existed, and undoes voucher used back to active', () => {
+    const state = createInitialState();
+    const benefitId = 'demo-ben-rideshare';
+    const cycleKey = '2026-05';
+    const key = makeBenefitRecordKey(benefitId, cycleKey);
+
+    const prevRecord = cloneBenefitRecord(state.data.benefitRecords[key]);
+    expect(prevRecord).toBeUndefined();
+
+    const afterSkip = appStoreReducer(state, {
+      type: 'SKIP_BENEFIT',
+      benefitId,
+      cycleKey,
+      now: '2026-05-10T12:00:00.000Z',
+    });
+    expect(afterSkip.data.benefitRecords[key]?.skipped).toBe(true);
+
+    const afterUndoSkip = appStoreReducer(afterSkip, {
+      type: 'RESTORE_BENEFIT_RECORD_SNAPSHOT',
+      benefitId,
+      cycleKey,
+      record: prevRecord,
+      now: '2026-05-10T12:00:02.000Z',
+    });
+    expect(afterUndoSkip.data.benefitRecords[key]).toBeUndefined();
+    expect(afterUndoSkip.data.lastModified).toBe('2026-05-10T12:00:02.000Z');
+
+    // Voucher used -> undo back to active
+    const voucherId = 'demo-vch-airline';
+    const prevStatus = state.data.vouchers.find((v) => v.id === voucherId)?.status ?? 'active';
+    expect(prevStatus).toBe('active');
+
+    const afterUsed = appStoreReducer(state, {
+      type: 'SET_VOUCHER_STATUS',
+      voucherId,
+      status: 'used',
+      now: '2026-05-10T12:10:00.000Z',
+    });
+    expect(afterUsed.data.vouchers.find((v) => v.id === voucherId)?.status).toBe('used');
+
+    const afterUndoVoucher = appStoreReducer(afterUsed, {
+      type: 'SET_VOUCHER_STATUS',
+      voucherId,
+      status: prevStatus,
+      now: '2026-05-10T12:10:02.000Z',
+    });
+    expect(afterUndoVoucher.data.vouchers.find((v) => v.id === voucherId)?.status).toBe('active');
+    expect(afterUndoVoucher.data.lastModified).toBe('2026-05-10T12:10:02.000Z');
+  });
 });
+
 
 
